@@ -1054,7 +1054,7 @@ void apu::step(audioSystem& theAudioSys)
 {
 	if (apufcounter>=9.4)
 	{
-		apufcounter = 0.0;
+		apufcounter -= 9.4f;
 
 		signed short int l = 0;
 		signed short int r = 0;

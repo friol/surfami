@@ -3,6 +3,7 @@
 #define AUDIOSYSTEM_H
 
 #include <deque>
+#include <mutex>
 #include <vector>
 #include <iomanip>
 #include <sstream>
@@ -28,6 +29,9 @@ private:
 
 public:
 
+	static const int apuStepsPerFrame = 16666 / 2; // the main loop runs 16666 CPU instructions per frame, one APU step every 2
+	static constexpr float framesPerSecond = 60.0f;
+
 	bool audioSystemInited = false;
 	float sampleRate = 0;
 	float internalAudioInc = 1.0;
@@ -35,6 +39,7 @@ public:
 	audioSystem();
 	void setAudioOutput(bool v) { outputAudio = v; }
 	void feedAudiobuf(float l, float r);
+	unsigned int getQueuedFrames();
 	~audioSystem();
 };
 

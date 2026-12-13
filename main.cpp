@@ -892,6 +892,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
     ImGui_ImplWin32_InitForOpenGL(hwnd);
     ImGui_ImplOpenGL3_Init();
 
+    // disable vsync: the emulation is paced on the audio clock, the monitor refresh rate (e.g. 59.94Hz) would fight with it
+    typedef BOOL(WINAPI* PFNWGLSWAPINTERVALEXTPROC)(int interval);
+    PFNWGLSWAPINTERVALEXTPROC wglSwapIntervalEXT = (PFNWGLSWAPINTERVALEXTPROC)wglGetProcAddress("wglSwapIntervalEXT");
+    if (wglSwapIntervalEXT) wglSwapIntervalEXT(0);
+
     //
 
     ppu thePPU;
@@ -1138,7 +1143,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
         {
             bool redraw = false;
             int inst = 0;
-            while ((inst < 16666)&&(emustatus==1))
+            while ((inst < audioSystem::apuStepsPerFrame*2)&&(emustatus==1))
             //while ((redraw==false)&&(emustatus==1))
             {
                 int cycs= theCPU.stepOne();
@@ -1208,9 +1213,21 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
         // throttle
         t0 = std::chrono::system_clock::now();
         std::chrono::duration<double, std::milli> work_time = t0 - t1;
-        const float targetMsPerFrame = 1000.0f / 60.0f;
+        const float targetMsPerFrame = 1000.0f / audioSystem::framesPerSecond;
 
-        if (work_time.count() < targetMsPerFrame)
+        if (emustatus == 1)
+        {
+            // pace the emulation on the audio clock: wait until the audio queue drops below a few frames of samples.
+            // This keeps the APU/DSP ratio fixed (steady music tempo) and the audio latency low
+            const unsigned int maxQueuedFrames = (unsigned int)(theAudioSys.sampleRate / audioSystem::framesPerSecond * 4);
+            int waitedMs = 0;
+            while ((theAudioSys.getQueuedFrames() > maxQueuedFrames) && (waitedMs < 100))
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                waitedMs++;
+            }
+        }
+        else if (work_time.count() < targetMsPerFrame)
         {
             std::chrono::duration<double, std::milli> delta_ms(targetMsPerFrame - work_time.count());
             auto delta_ms_duration = std::chrono::duration_cast<std::chrono::milliseconds>(delta_ms);
