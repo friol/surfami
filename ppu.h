@@ -10,6 +10,12 @@ extern logger glbTheLogger;
 class mmu;
 class cpu5a22;
 
+struct ppuLayerPriority
+{
+	int layer; // 0-3 BG1-BG4, 4 OBJ
+	int prio;
+};
+
 class ppu
 {
 private:
@@ -128,15 +134,20 @@ private:
 	bool opvctFlipFlop = false;
 	bool oamPriRot = false;
 
-	bool applyWindow(int x);
+	bool isInsideWindow(int x, unsigned char sel, unsigned char logic);
+	void applyWindows(int x, unsigned char& mainHidden, unsigned char& subHidden, bool& insideColorWindow);
+	void getLayerOrder(int screenMode, bool bg3Priority, const ppuLayerPriority*& order, int& len);
+	int selectTopLayer(int x, const ppuLayerPriority* order, int len, int designation, unsigned char hidden);
 	void checkTimerIRQ(unsigned int hDotFrom, unsigned int hDotTo, mmu& theMMU, cpu5a22& theCPU);
 
-	int windowxpos[2][2];
+	int windowxpos[2][2] = { {0,0},{0,0} };
 	unsigned char windowTMW=0;
 	unsigned char windowTSW=0;
 	unsigned char w12sel = 0;
 	unsigned char w34sel = 0;
 	unsigned char wobjsel = 0;
+	unsigned char wbglog = 0;
+	unsigned char wobjlog = 0;
 
 public:
 

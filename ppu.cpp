@@ -275,6 +275,16 @@ void ppu::writeRegister(int reg, unsigned char val)
 	{
 		windowxpos[1][1] = val;
 	}
+	else if (reg == 0x212a)
+	{
+		// WBGLOG - window 1/2 mask logic for BG1-BG4 (0=OR, 1=AND, 2=XOR, 3=XNOR)
+		wbglog = val;
+	}
+	else if (reg == 0x212b)
+	{
+		// WOBJLOG - window 1/2 mask logic for OBJ (bits 0-1) and color window (bits 2-3)
+		wobjlog = val;
+	}
 	else if (reg == 0x212e)
 	{
 		windowTMW = val;
@@ -1377,107 +1387,48 @@ void ppu::renderMode7Scanline(int scanlinenum)
 	}
 }
 
-bool ppu::applyWindow(int x)
+// returns true if x is inside the combined window area described by sel (4 bits: W1 invert, W1 enable, W2 invert, W2 enable)
+// and logic (2 bits: 0=OR, 1=AND, 2=XOR, 3=XNOR); false if no window is enabled for the layer
+bool ppu::isInsideWindow(int x, unsigned char sel, unsigned char logic)
 {
-	bool isMathWindowEnabled = false;
-	//if ( (!(windowTMW & 0x0f)) && (!(windowTSW & 0x0f)) ) return isMathWindowEnabled;
+	const bool w1Enabled = (sel & 0x02) != 0;
+	const bool w2Enabled = (sel & 0x08) != 0;
+	if (!w1Enabled && !w2Enabled) return false;
 
-	bool invert1[4] = { false,false,false,false };
-	bool invertObj = false;
+	// a window with left > right is empty
+	bool w1 = (x >= windowxpos[0][0]) && (x <= windowxpos[0][1]);
+	bool w2 = (x >= windowxpos[1][0]) && (x <= windowxpos[1][1]);
+	if (sel & 0x01) w1 = !w1;
+	if (sel & 0x04) w2 = !w2;
 
-	// window 1
-	if ((w12sel & 0x03)==0x03) invert1[0] = true;
-	if ((w12sel & 0x30)==0x30) invert1[1] = true;
-	if ((w34sel & 0x03)==0x03) invert1[2] = true;
-	if ((w34sel & 0x30)==0x30) invert1[3] = true;
-	if ((wobjsel & 0x01)==0x01) invertObj = true;
+	if (!w2Enabled) return w1;
+	if (!w1Enabled) return w2;
 
-	if (invert1[0] && ((x < windowxpos[0][0]) || (x > windowxpos[0][1])))
+	switch (logic & 0x03)
 	{
-		if (w12sel & 0x02)
-		{
-			bgIsTransparentAppo[0][x] = true;
-			isMathWindowEnabled = true;
-		}
+		case 0: return w1 || w2;
+		case 1: return w1 && w2;
+		case 2: return w1 != w2;
+		default: return w1 == w2;
 	}
-	if ((!invert1[0]) && ((x >= windowxpos[0][0]) && (x <= windowxpos[0][1])))
-	{
-		if (w12sel & 0x02)
-		{
-			bgIsTransparentAppo[0][x] = true;
-			isMathWindowEnabled = true;
-		}
-	}
+}
 
-	if (invert1[1] && ((x < windowxpos[0][0]) || (x > windowxpos[0][1])))
-	{
-		if (w12sel & 0x20)
-		{
-			bgIsTransparentAppo[1][x] = true;
-			isMathWindowEnabled = true;
-		}
-	}
-	if ((!invert1[1]) && ((x >= windowxpos[0][0]) && (x <= windowxpos[0][1])))
-	{
-		if (w12sel & 0x20)
-		{
-			bgIsTransparentAppo[1][x] = true;
-			isMathWindowEnabled = true;
-		}
-	}
+// computes, for pixel x, which layers (bits 0-3 BG1-BG4, bit 4 OBJ) are masked by windows on the main and sub screen,
+// and whether x is inside the color window (used by CGWSEL)
+void ppu::applyWindows(int x, unsigned char& mainHidden, unsigned char& subHidden, bool& insideColorWindow)
+{
+	unsigned char inWindow = 0;
+	if (isInsideWindow(x, w12sel & 0x0f, wbglog & 0x03)) inWindow |= 0x01;
+	if (isInsideWindow(x, w12sel >> 4, (wbglog >> 2) & 0x03)) inWindow |= 0x02;
+	if (isInsideWindow(x, w34sel & 0x0f, (wbglog >> 4) & 0x03)) inWindow |= 0x04;
+	if (isInsideWindow(x, w34sel >> 4, (wbglog >> 6) & 0x03)) inWindow |= 0x08;
+	if (isInsideWindow(x, wobjsel & 0x0f, wobjlog & 0x03)) inWindow |= 0x10;
 
-	if (invert1[2] && ((x < windowxpos[0][0]) || (x > windowxpos[0][1])))
-	{
-		if (w34sel & 0x02)
-		{
-			bgIsTransparentAppo[2][x] = true;
-			isMathWindowEnabled = true;
-		}
-	}
-	if ((!invert1[2]) && ((x >= windowxpos[0][0]) && (x <= windowxpos[0][1])))
-	{
-		if (w34sel & 0x02)
-		{
-			bgIsTransparentAppo[2][x] = true;
-			isMathWindowEnabled = true;
-		}
-	}
+	// a layer is masked only on the screens (TMW/TSW) where its window is enabled
+	mainHidden = inWindow & windowTMW & 0x1f;
+	subHidden = inWindow & windowTSW & 0x1f;
 
-	if (invert1[3] && ((x < windowxpos[0][0]) || (x > windowxpos[0][1])))
-	{
-		if (w34sel & 0x20)
-		{
-			bgIsTransparentAppo[3][x] = true;
-			isMathWindowEnabled = true;
-		}
-	}
-	if ((!invert1[3]) && ((x >= windowxpos[0][0]) && (x <= windowxpos[0][1])))
-	{
-		if (w34sel & 0x20)
-		{
-			bgIsTransparentAppo[3][x] = true;
-			isMathWindowEnabled = true;
-		}
-	}
-
-	if (invertObj && ((x < windowxpos[0][0]) || (x > windowxpos[0][1])))
-	{
-		if (wobjsel & 0x02)
-		{
-			objIsTransparentAppo[x] = true;
-			isMathWindowEnabled = true;
-		}
-	}
-	if ((!invertObj) && ((x >= windowxpos[0][0]) && (x <= windowxpos[0][1])))
-	{
-		if (wobjsel & 0x02)
-		{
-			objIsTransparentAppo[x] = true;
-			isMathWindowEnabled = true;
-		}
-	}
-
-	return isMathWindowEnabled;
+	insideColorWindow = isInsideWindow(x, wobjsel >> 4, (wobjlog >> 2) & 0x03);
 }
 
 void ppu::upskaleToHires(unsigned int scanlinenn)
@@ -1566,148 +1517,78 @@ void ppu::doColorMath(int maincol, int subcol, unsigned char redm, unsigned char
 	}
 }
 
+// layer priority order, front to back, for each BG mode (layer: 0-3 BG1-BG4, 4 OBJ; prio: tile priority bit or OBJ priority 0-3)
+static const ppuLayerPriority layerOrderMode0[] = {
+	{4,3}, {0,1}, {1,1}, {4,2}, {0,0}, {1,0}, {4,1}, {2,1}, {3,1}, {4,0}, {2,0}, {3,0}
+};
+static const ppuLayerPriority layerOrderMode1[] = {
+	{4,3}, {0,1}, {1,1}, {4,2}, {0,0}, {1,0}, {4,1}, {2,1}, {4,0}, {2,0}
+};
+static const ppuLayerPriority layerOrderMode1Bg3Priority[] = {
+	{2,1}, {4,3}, {0,1}, {1,1}, {4,2}, {0,0}, {1,0}, {4,1}, {4,0}, {2,0}
+};
+static const ppuLayerPriority layerOrderMode2to5[] = {
+	{4,3}, {0,1}, {4,2}, {1,1}, {4,1}, {0,0}, {4,0}, {1,0}
+};
+
+void ppu::getLayerOrder(int screenMode, bool bg3Priority, const ppuLayerPriority*& order, int& len)
+{
+	if (screenMode == 0)
+	{
+		order = layerOrderMode0; len = (int)(sizeof(layerOrderMode0) / sizeof(layerOrderMode0[0]));
+	}
+	else if (screenMode == 1)
+	{
+		if (bg3Priority) { order = layerOrderMode1Bg3Priority; len = (int)(sizeof(layerOrderMode1Bg3Priority) / sizeof(layerOrderMode1Bg3Priority[0])); }
+		else { order = layerOrderMode1; len = (int)(sizeof(layerOrderMode1) / sizeof(layerOrderMode1[0])); }
+	}
+	else
+	{
+		order = layerOrderMode2to5; len = (int)(sizeof(layerOrderMode2to5) / sizeof(layerOrderMode2to5[0]));
+	}
+}
+
+// returns the topmost non transparent layer at x among the ones enabled in designation (TM/TS) and not masked by windows, -1 for backdrop
+int ppu::selectTopLayer(int x, const ppuLayerPriority* order, int len, int designation, unsigned char hidden)
+{
+	const unsigned char visible = (unsigned char)(designation & 0x1f) & ~hidden;
+	if (visible == 0) return -1;
+
+	for (int i = 0;i < len;i++)
+	{
+		const int layer = order[i].layer;
+		if (!(visible & (1 << layer))) continue;
+
+		if (layer == 4)
+		{
+			if ((!objIsTransparentAppo[x]) && (objPriorityAppo[x] == order[i].prio)) return 4;
+		}
+		else
+		{
+			if ((!bgIsTransparentAppo[layer][x]) && (bgPriorityAppo[layer][x] == order[i].prio)) return layer;
+		}
+	}
+	return -1;
+}
+
 void ppu::mixLayers(int scanlinenum, int screenMode)
 {
 	bool bg3_priority = (bgMode & 0x08) != 0;
 	unsigned char* pfbuf = &screenFramebuffer[scanlinenum * ppuResolutionX * 4];
+
+	const ppuLayerPriority* layerOrder = nullptr;
+	int layerOrderLen = 0;
+	getLayerOrder(screenMode, bg3_priority, layerOrder, layerOrderLen);
+
 	for (int x = 0;x < 256;x++)
 	{
-		int finalColMain = -1;
-		int finalColSub = -1;
+		unsigned char mainHidden = 0, subHidden = 0;
+		bool insideColorWindow = false;
+		applyWindows(x, mainHidden, subHidden, insideColorWindow);
 
-		bool isWindowEnabled=applyWindow(x);
-
-		if (screenMode == 0x0)
-		{
-			if (objPriorityAppo[x] == 3 && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[0][x] == 1) && (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColMain = 0;
-			else if ((bgPriorityAppo[1][x] == 1) && (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColMain = 1;
-			else if (objPriorityAppo[x] == 2 && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[0][x] == 0) && (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColMain = 0;
-			else if ((bgPriorityAppo[1][x] == 0) && (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColMain = 1;
-			else if (objPriorityAppo[x] == 1 && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[2][x] == 1) && (((mainScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColMain = 2;
-			else if ((bgPriorityAppo[3][x] == 1) && (((mainScreenDesignation & 0x1f) & (1 << 3)) > 0) && (!bgIsTransparentAppo[3][x])) finalColMain = 3;
-			else if (objPriorityAppo[x] == 0 && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[2][x] == 0) && (((mainScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColMain = 2;
-			else if ((bgPriorityAppo[3][x] == 0) && (((mainScreenDesignation & 0x1f) & (1 << 3)) > 0) && (!bgIsTransparentAppo[3][x])) finalColMain = 3;
-
-			if ((subScreenDesignation & 0x1f) > 0)
-			{
-				if (objPriorityAppo[x] == 3 && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[0][x] == 1) && (((subScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColSub = 0;
-				else if ((bgPriorityAppo[1][x] == 1) && (((subScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColSub = 1;
-				else if (objPriorityAppo[x] == 2 && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[0][x] == 0) && (((subScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColSub = 0;
-				else if ((bgPriorityAppo[1][x] == 0) && (((subScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColSub = 1;
-				else if (objPriorityAppo[x] == 1 && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[2][x] == 1) && (((subScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColSub = 2;
-				else if ((bgPriorityAppo[3][x] == 1) && (((subScreenDesignation & 0x1f) & (1 << 3)) > 0) && (!bgIsTransparentAppo[3][x])) finalColSub = 3;
-				else if (objPriorityAppo[x] == 0 && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[2][x] == 0) && (((subScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColSub = 2;
-				else if ((bgPriorityAppo[3][x] == 0) && (((subScreenDesignation & 0x1f) & (1 << 3)) > 0) && (!bgIsTransparentAppo[3][x])) finalColSub = 3;
-			}
-		}
-		else if (screenMode == 0x01)
-		{
-			if ((bgPriorityAppo[2][x] == 1) && bg3_priority && (((mainScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColMain = 2;
-			else if ((objPriorityAppo[x] == 3) && (!objIsTransparentAppo[x]) && (((mainScreenDesignation & 0x1f) & (1 << 4)) > 0) ) finalColMain = 4;
-			else if ((bgPriorityAppo[0][x] == 1) && (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColMain = 0;
-			else if ((bgPriorityAppo[1][x] == 1) && (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColMain = 1;
-			else if ((objPriorityAppo[x] == 2) && (!objIsTransparentAppo[x]) && (((mainScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColMain = 4;
-			else if ((bgPriorityAppo[0][x] == 0) && (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColMain = 0;
-			else if ((bgPriorityAppo[1][x] == 0) && (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColMain = 1;
-			else if ((objPriorityAppo[x] == 1) && (!objIsTransparentAppo[x]) && (((mainScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColMain = 4;
-			else if ((bgPriorityAppo[2][x] == 1) && (!bg3_priority) && (((mainScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColMain = 2;
-			else if ((objPriorityAppo[x] == 0) && (!objIsTransparentAppo[x]) && (((mainScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColMain = 4;
-			else if ((bgPriorityAppo[2][x] == 0) && bg3_priority && (((mainScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColMain = 2;
-			else if ((bgPriorityAppo[2][x] == 0) && (!bg3_priority) && (((mainScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColMain = 2;
-
-			if ((subScreenDesignation & 0x1f) > 0)
-			{
-				if ((bgPriorityAppo[2][x] == 1) && bg3_priority && (((subScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColSub = 2;
-				else if ((objPriorityAppo[x] == 3) && (!objIsTransparentAppo[x]) && (((subScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColSub = 4;
-				else if ((bgPriorityAppo[0][x] == 1) && (((subScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColSub = 0;
-				else if ((bgPriorityAppo[1][x] == 1) && (((subScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColSub = 1;
-				else if ((objPriorityAppo[x] == 2) && (!objIsTransparentAppo[x]) && (((subScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColSub = 4;
-				else if ((bgPriorityAppo[0][x] == 0) && (((subScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColSub = 0;
-				else if ((bgPriorityAppo[1][x] == 0) && (((subScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColSub = 1;
-				else if ((objPriorityAppo[x] == 1) && (!objIsTransparentAppo[x]) && (((subScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColSub = 4;
-				else if ((bgPriorityAppo[2][x] == 1) && (!bg3_priority) && (((subScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColSub = 2;
-				else if ((objPriorityAppo[x] == 0) && (!objIsTransparentAppo[x]) && (((subScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColSub = 4;
-				else if ((bgPriorityAppo[2][x] == 0) && bg3_priority && (((subScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColSub = 2;
-				else if ((bgPriorityAppo[2][x] == 0) && (!bg3_priority) && (((subScreenDesignation & 0x1f) & (1 << 2)) > 0) && (!bgIsTransparentAppo[2][x])) finalColSub = 2;
-			}
-		}
-		else if (screenMode == 0x02)
-		{
-			if ((objPriorityAppo[x] == 3) && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[0][x] == 1) && (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColMain = 0;
-			else if ((objPriorityAppo[x] == 2) && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[1][x] == 1) && (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColMain = 1;
-			else if ((objPriorityAppo[x] == 1) && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[0][x] == 0) && (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColMain = 0;
-			else if ((objPriorityAppo[x] == 0) && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[1][x] == 0) && (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColMain = 1;
-
-			if ((subScreenDesignation & 0x1f) > 0)
-			{
-				if ((objPriorityAppo[x] == 3) && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[0][x] == 1) && (((subScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColSub = 0;
-				else if ((objPriorityAppo[x] == 2) && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[1][x] == 1) && (((subScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColSub = 1;
-				else if ((objPriorityAppo[x] == 1) && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[0][x] == 0) && (((subScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColSub = 0;
-				else if ((objPriorityAppo[x] == 0) && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[1][x] == 0) && (((subScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColSub = 1;
-			}
-		}
-		else if (screenMode == 0x03)
-		{
-			if (objPriorityAppo[x] == 3 && (!objIsTransparentAppo[x]) && (((mainScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColMain = 4;
-			else if ((bgPriorityAppo[0][x] == 1) && (!bgIsTransparentAppo[0][x]) && (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0)) finalColMain = 0;
-			else if (objPriorityAppo[x] == 2 && (!objIsTransparentAppo[x]) && (((mainScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColMain = 4;
-			else if ((bgPriorityAppo[1][x] == 1) && (!bgIsTransparentAppo[1][x]) && (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0)) finalColMain = 1;
-			else if (objPriorityAppo[x] == 1 && (!objIsTransparentAppo[x]) && (((mainScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColMain = 4;
-			else if ((bgPriorityAppo[0][x] == 0) && (!bgIsTransparentAppo[0][x]) && (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0)) finalColMain = 0;
-			else if (objPriorityAppo[x] == 0 && (!objIsTransparentAppo[x]) && (((mainScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColMain = 4;
-			else if ((bgPriorityAppo[1][x] == 0) && (!bgIsTransparentAppo[1][x]) && (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0)) finalColMain = 1;
-
-			if ((subScreenDesignation & 0x1f) > 0)
-			{
-				if (objPriorityAppo[x] == 3 && (!objIsTransparentAppo[x]) && (((subScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColSub = 4;
-				else if ((bgPriorityAppo[0][x] == 1) && (!bgIsTransparentAppo[0][x]) && (((subScreenDesignation & 0x1f) & (1 << 0)) > 0)) finalColSub = 0;
-				else if (objPriorityAppo[x] == 2 && (!objIsTransparentAppo[x]) && (((subScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColSub = 4;
-				else if ((bgPriorityAppo[1][x] == 1) && (!bgIsTransparentAppo[1][x]) && (((subScreenDesignation & 0x1f) & (1 << 1)) > 0)) finalColSub = 1;
-				else if (objPriorityAppo[x] == 1 && (!objIsTransparentAppo[x]) && (((subScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColSub = 4;
-				else if ((bgPriorityAppo[0][x] == 0) && (!bgIsTransparentAppo[0][x]) && (((subScreenDesignation & 0x1f) & (1 << 0)) > 0)) finalColSub = 0;
-				else if (objPriorityAppo[x] == 0 && (!objIsTransparentAppo[x]) && (((subScreenDesignation & 0x1f) & (1 << 4)) > 0)) finalColSub = 4;
-				else if ((bgPriorityAppo[1][x] == 0) && (!bgIsTransparentAppo[1][x]) && (((subScreenDesignation & 0x1f) & (1 << 1)) > 0)) finalColSub = 1;
-			}
-		}
-		else if (screenMode == 0x04)
-		{
-			if (objPriorityAppo[x] == 3 && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[0][x] == 1) && (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColMain = 0;
-			else if (objPriorityAppo[x] == 2 && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[1][x] == 1) && (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColMain = 1;
-			else if (objPriorityAppo[x] == 1 && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[0][x] == 0) && (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColMain = 0;
-			else if (objPriorityAppo[x] == 0 && (!objIsTransparentAppo[x])) finalColMain = 4;
-			else if ((bgPriorityAppo[1][x] == 0) && (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColMain = 1;
-
-			if ((subScreenDesignation & 0x1f) > 0)
-			{
-				if (objPriorityAppo[x] == 3 && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[0][x] == 1) && (((subScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColSub = 0;
-				else if (objPriorityAppo[x] == 2 && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[1][x] == 1) && (((subScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColSub = 1;
-				else if (objPriorityAppo[x] == 1 && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[0][x] == 0) && (((subScreenDesignation & 0x1f) & (1 << 0)) > 0) && (!bgIsTransparentAppo[0][x])) finalColSub = 0;
-				else if (objPriorityAppo[x] == 0 && (!objIsTransparentAppo[x])) finalColSub = 4;
-				else if ((bgPriorityAppo[1][x] == 0) && (((subScreenDesignation & 0x1f) & (1 << 1)) > 0) && (!bgIsTransparentAppo[1][x])) finalColSub = 1;
-			}
-		}
+		// topmost visible layer on main and sub screen: 0-3 BG1-BG4, 4 OBJ, -1 backdrop
+		const int finalColMain = selectTopLayer(x, layerOrder, layerOrderLen, mainScreenDesignation, mainHidden);
+		const int finalColSub = selectTopLayer(x, layerOrder, layerOrderLen, subScreenDesignation, subHidden);
 
 		unsigned char redm=0, greenm=0, bluem=0;
 		unsigned char reds=0, greens=0, blues=0;
@@ -1719,8 +1600,8 @@ void ppu::mixLayers(int scanlinenum, int screenMode)
 			(((cgwSel & 0xc0) != 0x0)) &&
 			(
 				(((cgwSel & 0xc0) == 0xc0)) ||
-				((!isWindowEnabled) && ((cgwSel & 0xc0) == 0x40)) ||
-				((isWindowEnabled) && ((cgwSel & 0xc0) == 0x80))
+				((!insideColorWindow) && ((cgwSel & 0xc0) == 0x40)) ||
+				((insideColorWindow) && ((cgwSel & 0xc0) == 0x80))
 				)
 			)
 		{
@@ -1746,13 +1627,11 @@ void ppu::mixLayers(int scanlinenum, int screenMode)
 
 		bool subScreenEnabled = (cgwSel & 0x02) == 0x02;
 
+		//	5 - 4  Color Math Enable (0 = Always, 1 = MathWindow, 2 = NotMathWin, 3 = Never)
 		if (
-			(((cgwSel & 0x30) != 0x30)) && 
-				(
-					(((cgwSel & 0x30) == 0) ) || 
-					( (!isWindowEnabled) && ((cgwSel&0x10)==0x10) )  ||
-					( (!isWindowEnabled) && ((cgwSel&0x20)==0x20) )
-				)
+			((cgwSel & 0x30) == 0x00) ||
+			(((cgwSel & 0x30) == 0x10) && insideColorWindow) ||
+			(((cgwSel & 0x30) == 0x20) && !insideColorWindow)
 			)
 		{
 			// we have color math enabled, let's mix the colors

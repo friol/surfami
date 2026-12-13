@@ -480,6 +480,12 @@ void mmu::write8(unsigned int address, unsigned char val)
 			pPPU->writeRegister(0x212d, val);
 			return;
 			}
+		else if ((adr == 0x212a) || (adr == 0x212b))
+		{
+			// WBGLOG / WOBJLOG - window mask logic
+			pPPU->writeRegister(adr, val);
+			return;
+		}
 		else if (adr == 0x212e)
 		{
 			// main screen layer window enable

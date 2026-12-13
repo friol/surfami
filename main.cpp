@@ -54,6 +54,11 @@ static HWND             g_hWnd;
 static bool             g_isFullscreen = false;
 static WINDOWPLACEMENT  g_prevPlacement = { sizeof(g_prevPlacement) };
 
+typedef BOOL(WINAPI* PFNWGLSWAPINTERVALEXTPROC)(int interval);
+static PFNWGLSWAPINTERVALEXTPROC g_wglSwapIntervalEXT = nullptr;
+static bool             g_vsync = true;
+static bool             g_showFullscreenFps = false;
+
 // Forward declarations of helper functions
 bool CreateDeviceWGL(HWND hWnd, WGL_WindowData* data);
 void CleanupDeviceWGL(HWND hWnd, WGL_WindowData* data);
@@ -139,6 +144,13 @@ void prepareVRAMViewerTexture(GLuint& image_texture, int image_width, int image_
 #endif
 
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image_width, image_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, image_data);
+}
+
+void setVSync(bool vsync)
+{
+    // with vsync the display refresh paces the main loop, without it the audio queue does (see the main loop)
+    g_vsync = vsync && (g_wglSwapIntervalEXT != nullptr);
+    if (g_wglSwapIntervalEXT) g_wglSwapIntervalEXT(g_vsync ? 1 : 0);
 }
 
 void setFullscreen(bool fullscreen)
@@ -585,6 +597,21 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
 
     renderToTexture(renderTextureHires, image_width * 2, image_height * 2, thePPU.getHiresFramebuffer(), size);
 
+    // fps counter, top right (F9 toggles it)
+    if (g_showFullscreenFps)
+    {
+        char fpsText[32];
+        sprintf_s(fpsText, "%.1f fps", ImGui::GetIO().Framerate);
+        ImFont* font = ImGui::GetFont();
+        const float fontSize = (std::max)(ImGui::GetFontSize() * 1.5f, viewport->Size.y / 30.0f); // scales with the screen
+        const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, fpsText);
+        const float margin = fontSize * 0.5f;
+        const ImVec2 pos(viewport->Pos.x + viewport->Size.x - textSize.x - margin, viewport->Pos.y + margin * 0.5f);
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        drawList->AddRectFilled(ImVec2(pos.x - margin * 0.5f, pos.y - margin * 0.25f), ImVec2(pos.x + textSize.x + margin * 0.5f, pos.y + textSize.y + margin * 0.25f), IM_COL32(0, 0, 0, 140), 4.0f);
+        drawList->AddText(font, fontSize, pos, IM_COL32(255, 255, 0, 255), fpsText);
+    }
+
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
@@ -932,13 +959,20 @@ void displayAppoWindow(cpu5a22& theCPU,ppu& thePPU, mmu& ourMMU, debugger5a22& t
     }
 
     ImGui::SameLine();
+    bool vsync = g_vsync;
+    if (ImGui::Checkbox("VSync", &vsync))
+    {
+        setVSync(vsync);
+    }
+
+    ImGui::SameLine();
     if (ImGui::Button("Fullscreen"))
     {
         setFullscreen(true);
     }
     if (ImGui::IsItemHovered())
     {
-        ImGui::SetTooltip("F11 toggles fullscreen, Esc exits");
+        ImGui::SetTooltip("F11 toggles fullscreen, Esc exits\nF9 shows/hides the fps counter");
     }
     
     //std::string reg4200 = "Reg 0x4200: " + std::to_string(ourMMU.get4200());
@@ -964,7 +998,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
     // Create application window
     WNDCLASSEXW wc = { sizeof(wc), CS_OWNDC, WndProc, 0L, 0L, GetModuleHandle(nullptr), nullptr, nullptr, nullptr, nullptr, L"surFami", nullptr };
     ::RegisterClassExW(&wc);
-    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"surFami", WS_OVERLAPPEDWINDOW, 100, 100, 1520, 800, nullptr, nullptr, wc.hInstance, nullptr);
+    // center the window in the work area of the primary monitor (taskbar excluded), shrinking it if the screen is smaller
+    RECT workArea = { 0, 0, 1920, 1080 };
+    ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    const int windowWidth = (std::min)(1520, (int)(workArea.right - workArea.left));
+    const int windowHeight = (std::min)(800, (int)(workArea.bottom - workArea.top));
+    const int windowX = workArea.left + ((workArea.right - workArea.left) - windowWidth) / 2;
+    const int windowY = workArea.top + ((workArea.bottom - workArea.top) - windowHeight) / 2;
+    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"surFami", WS_OVERLAPPEDWINDOW, windowX, windowY, windowWidth, windowHeight, nullptr, nullptr, wc.hInstance, nullptr);
     g_hWnd = hwnd;
 
     // Initialize OpenGL
@@ -995,10 +1036,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
     ImGui_ImplWin32_InitForOpenGL(hwnd);
     ImGui_ImplOpenGL3_Init();
 
-    // disable vsync: the emulation is paced on the audio clock, the monitor refresh rate (e.g. 59.94Hz) would fight with it
-    typedef BOOL(WINAPI* PFNWGLSWAPINTERVALEXTPROC)(int interval);
-    PFNWGLSWAPINTERVALEXTPROC wglSwapIntervalEXT = (PFNWGLSWAPINTERVALEXTPROC)wglGetProcAddress("wglSwapIntervalEXT");
-    if (wglSwapIntervalEXT) wglSwapIntervalEXT(0);
+    g_wglSwapIntervalEXT = (PFNWGLSWAPINTERVALEXTPROC)wglGetProcAddress("wglSwapIntervalEXT");
+    setVSync(g_vsync);
 
     //
 
@@ -1228,6 +1267,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             setFullscreen(!g_isFullscreen);
         }
 
+        // F9 toggles the fullscreen fps counter
+        if (ImGui::IsKeyPressed(ImGuiKey_F9, false))
+        {
+            g_showFullscreenFps = !g_showFullscreenFps;
+        }
+
         bool rush = false;
         int rushToAddress = 0;
 
@@ -1251,8 +1296,53 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
 
         theAudioSys.setAudioOutput(isMusicOn);
 
-        if (emustatus == 1)
+        // How many frames to emulate in this loop.
+        // Without vsync: one, the loop is paced on the audio queue after SwapBuffers.
+        // With vsync the display refresh paces the loop:
+        // - ~60Hz monitors: exactly one frame per refresh (more only if refreshes were really missed). The small drift between
+        //   the monitor and sound card clocks is absorbed by the audio queue, corrected only when it leaves a wide band.
+        //   Reacting to its instantaneous level (which jitters, BASS drains it in chunks) would alternate 0 and 2 frames per refresh
+        // - other refresh rates: the frames due for the real time elapsed (60 per second), i.e. a regular cadence
+        // The APU/DSP ratio stays fixed in both cases, so the music tempo is steady.
+        static double emuFrameCredit = 0.5;
+        static double avgRefreshPeriod = 1.0 / 60.0;
+        static auto lastLoopTime = std::chrono::steady_clock::now();
+        const auto loopTime = std::chrono::steady_clock::now();
+        const double elapsedSecs = (std::min)(std::chrono::duration<double>(loopTime - lastLoopTime).count(), 0.1);
+        lastLoopTime = loopTime;
+
+        int framesToRun = 1;
+        if (g_vsync && (emustatus == 1))
         {
+            const double samplesPerFrame = theAudioSys.sampleRate / audioSystem::framesPerSecond;
+            const double queuedFrames = theAudioSys.getQueuedFrames() / samplesPerFrame;
+
+            // refresh period estimate; missed refreshes (long loops) are kept out of it
+            if (elapsedSecs < avgRefreshPeriod * 1.5) avgRefreshPeriod += (elapsedSecs - avgRefreshPeriod) * 0.05;
+            const double refreshesPerEmuFrame = avgRefreshPeriod * audioSystem::framesPerSecond;
+
+            if (fabs(refreshesPerEmuFrame - 1.0) < 0.05)
+            {
+                framesToRun = (int)(elapsedSecs / avgRefreshPeriod + 0.5);
+                if (framesToRun < 1) framesToRun = 1;
+                if (queuedFrames < 1.0) framesToRun++;
+                else if (queuedFrames > 5.5) framesToRun--;
+                emuFrameCredit = 0.5;
+            }
+            else
+            {
+                emuFrameCredit += elapsedSecs * audioSystem::framesPerSecond + 0.002 * (3.0 - queuedFrames);
+                if (queuedFrames < 1.0) emuFrameCredit += 1.0; // (almost) underrun, e.g. at startup: refill quickly
+                framesToRun = (int)emuFrameCredit;
+                emuFrameCredit -= framesToRun;
+                emuFrameCredit = (std::max)(-1.0, (std::min)(2.0, emuFrameCredit));
+            }
+            framesToRun = (std::max)(0, (std::min)(3, framesToRun));
+        }
+
+        for (int framesRun = 0;(emustatus == 1) && (framesRun < framesToRun);framesRun++)
+        {
+
             bool redraw = false;
             int inst = 0;
             while ((inst < audioSystem::apuStepsPerFrame*2)&&(emustatus==1))
@@ -1327,7 +1417,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
         std::chrono::duration<double, std::milli> work_time = t0 - t1;
         const float targetMsPerFrame = 1000.0f / audioSystem::framesPerSecond;
 
-        if (emustatus == 1)
+        if (g_vsync)
+        {
+            // SwapBuffers already waited for the refresh; this only avoids spinning if the driver ignores the swap interval
+            if (work_time.count() < 2.0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        else if (emustatus == 1)
         {
             // pace the emulation on the audio clock: wait until the audio queue drops below a few frames of samples.
             // This keeps the APU/DSP ratio fixed (steady music tempo) and the audio latency low
