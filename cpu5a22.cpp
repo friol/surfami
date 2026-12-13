@@ -174,22 +174,48 @@ unsigned int cpu5a22::getImmediateAddress16()
 	return (regPB << 16) | ((regPC + 1)&0xffff);
 }
 
-unsigned int cpu5a22::getAbsoluteAddress16() 
+// Multi-byte reads are done one byte at a time in increasing address order, like the real CPU:
+// the last byte read stays on the data bus (open bus), e.g. "LDA $5C00" from an unmapped area returns $5C.
+// Never combine two read8() calls in the same expression: C++ doesn't guarantee their evaluation order.
+
+unsigned short int cpu5a22::fetchOperand16()
 {
-	unsigned short int adr = ((pMMU->read8((regPB << 16) | ((regPC+2)&0xffff)) << 8) | pMMU->read8((regPB << 16) | ((regPC+1)&0xffff)));
+	const unsigned char lo = pMMU->read8((regPB << 16) | ((regPC + 1) & 0xffff));
+	const unsigned char hi = pMMU->read8((regPB << 16) | ((regPC + 2) & 0xffff));
+	return (unsigned short int)((hi << 8) | lo);
+}
+
+unsigned int cpu5a22::fetchOperand24()
+{
+	const unsigned char lo = pMMU->read8((regPB << 16) | ((regPC + 1) & 0xffff));
+	const unsigned char hi = pMMU->read8((regPB << 16) | ((regPC + 2) & 0xffff));
+	const unsigned char bank = pMMU->read8((regPB << 16) | ((regPC + 3) & 0xffff));
+	return (bank << 16) | (hi << 8) | lo;
+}
+
+unsigned short int cpu5a22::readWord(unsigned int loAddr, unsigned int hiAddr)
+{
+	const unsigned char lo = pMMU->read8(loAddr);
+	const unsigned char hi = pMMU->read8(hiAddr);
+	return (unsigned short int)((hi << 8) | lo);
+}
+
+unsigned int cpu5a22::getAbsoluteAddress16()
+{
+	unsigned short int adr = fetchOperand16();
 	return ((regDBR << 16) | adr)&0xffffff;
 }
 
 unsigned int cpu5a22::getAbsoluteAddress16IndexedX()
 {
-	unsigned short int adr = ((pMMU->read8((regPB << 16) | ((regPC + 2)&0xffff)) << 8) | pMMU->read8((regPB << 16) | ((regPC + 1)&0xffff)));
+	unsigned short int adr = fetchOperand16();
 	pageBound = ((adr & 0xff00) != ((adr + (regX_lo | (regX_hi << 8))) & 0xff00)) | (!regP.getIndexSize());
 	return ((regDBR << 16) + adr + (regX_lo | (regX_hi << 8))) & 0xffffff;
 }
 
 unsigned int cpu5a22::getAbsoluteAddress16IndexedY()
 {
-	unsigned short int adr = ( (pMMU->read8((regPB << 16) | (regPC + 2)) << 8) | pMMU->read8((regPB << 16) | (regPC + 1))	);
+	unsigned short int adr = fetchOperand16();
 	pageBound = ((adr & 0xff00) != ((adr + (regY_lo | (regY_hi << 8))) & 0xff00)) | (!regP.getIndexSize());
 	return ((regDBR << 16) + adr + (regY_lo|(regY_hi<<8))) & 0xffffff;
 }
@@ -227,11 +253,7 @@ unsigned int cpu5a22::getAbsoluteIndexedIndirectLong()
 
 unsigned int cpu5a22::getLongAddress()
 {
-	return (
-		(pMMU->read8((regPB << 16) | ((regPC+3)&0xffff)) << 16) | 
-		(pMMU->read8((regPB << 16) | ((regPC+2) & 0xffff)) << 8) |
-		(pMMU->read8((regPB << 16) | ((regPC+1) & 0xffff))
-		));
+	return fetchOperand24();
 }
 
 unsigned int cpu5a22::getLongAddressIndexedX() 
@@ -242,12 +264,7 @@ unsigned int cpu5a22::getLongAddressIndexedX()
 		x = regX_lo | (regX_hi << 8);
 	}
 
-	return 
-		((
-		(pMMU->read8((regPB << 16) | (regPC+3)&0xffff) << 16) | 
-		(pMMU->read8((regPB << 16) | (regPC+2) & 0xffff) << 8) |
-		(pMMU->read8((regPB << 16) | (regPC+1) & 0xffff))
-			) +	x)&0xffffff ;
+	return (fetchOperand24() + x) & 0xffffff;
 }
 
 unsigned int cpu5a22::getDirectPageAddress()
@@ -259,7 +276,9 @@ unsigned int cpu5a22::getDirectPageIndirectLongAddress()
 {
 	unsigned short int dp_index = pMMU->read8(((regPB << 16) | (regPC+1))) + regD;
 	unsigned int loByte = pMMU->read8(dp_index);
-	unsigned int dp_adr = (pMMU->read8(dp_index + 2) << 16) | (pMMU->read8(dp_index + 1) << 8) | loByte;
+	unsigned int hiByte = pMMU->read8(dp_index + 1);
+	unsigned int bankByte = pMMU->read8(dp_index + 2);
+	unsigned int dp_adr = (bankByte << 16) | (hiByte << 8) | loByte;
 	return dp_adr;
 }
 
@@ -268,21 +287,21 @@ unsigned int cpu5a22::getDirectPageIndirectAddress()
 	//unsigned short int dp_index = pMMU->read8(((regPB << 16) | (regPC + 1))) + regD;
 	//unsigned short int dp_adr = ((pMMU->read8(dp_index + 1) << 8)) | (pMMU->read8(dp_index));
 	unsigned short int dp_index = pMMU->read8(((regPB << 16) | (regPC + 1)));
-	unsigned short int dp_adr = ((pMMU->read8((dp_index + 1+regD)&0xffff) << 8)) | (pMMU->read8((dp_index+regD)&0xffff));
+	unsigned short int dp_adr = readWord((dp_index + regD) & 0xffff, (dp_index + 1 + regD) & 0xffff);
 	return (regDBR << 16) | dp_adr;
 }
 
 unsigned int cpu5a22::getDirectPageIndirectX() 
 {
 	unsigned short int dp_index = pMMU->read8(((regPB << 16) | (regPC + 1))) + regD + (regX_lo | (regX_hi << 8));
-	unsigned short int dp_adr = (pMMU->read8(dp_index + 1) << 8) | pMMU->read8(dp_index);
+	unsigned short int dp_adr = readWord(dp_index, (unsigned short int)(dp_index + 1));
 	return (regDBR << 16) | dp_adr;
 }
 
 unsigned int cpu5a22::getDirectPageIndirectIndexedYAddress()
 {
 	unsigned char dp_index = pMMU->read8(((regPB << 16) | ((regPC + 1)&0xffff)));
-	unsigned short int dp_adr = ((pMMU->read8((dp_index + regD + 1)&0xffff) << 8)) | (pMMU->read8((dp_index+ regD)&0xffff));
+	unsigned short int dp_adr = readWord((dp_index + regD) & 0xffff, (dp_index + regD + 1) & 0xffff);
 	pageBound = ((dp_adr & 0xff00) != ((dp_adr + (regY_lo | (regY_hi << 8))) & 0xff00)) | (!regP.getIndexSize());
 	return ((regDBR << 16) + dp_adr + (regY_lo | (regY_hi << 8)))&0xffffff;
 }
@@ -297,7 +316,8 @@ unsigned int cpu5a22::getDirectPageIndirectLongIndexedXAddress()
 	}
 
 	unsigned short int dp_index = pMMU->read8(((regPB << 16) | ((regPC + 1) & 0xffff))) + regD;
-	unsigned int dp_adr = (pMMU->read8(dp_index + 2) << 16) | (pMMU->read8(dp_index + 1) << 8) | pMMU->read8(dp_index);
+	unsigned int dp_adr = readWord(dp_index, (unsigned short int)(dp_index + 1));
+	dp_adr |= pMMU->read8((unsigned short int)(dp_index + 2)) << 16;
 	dp_adr += x;
 	return dp_adr & 0xffffff;
 }
@@ -311,7 +331,8 @@ unsigned int cpu5a22::getDirectPageIndirectLongIndexedYAddress()
 	}
 
 	unsigned short int dp_index = pMMU->read8(((regPB << 16) | ((regPC + 1)&0xffff))) + regD;
-	unsigned int dp_adr = (pMMU->read8(dp_index + 2) << 16) | (pMMU->read8(dp_index + 1) << 8) | pMMU->read8(dp_index);
+	unsigned int dp_adr = readWord(dp_index, (unsigned short int)(dp_index + 1));
+	dp_adr |= pMMU->read8((unsigned short int)(dp_index + 2)) << 16;
 	dp_adr += y;
 	return dp_adr&0xffffff;
 }
@@ -340,7 +361,7 @@ unsigned int cpu5a22::getStackRelativeIndirectIndexedY()
 
 	unsigned char adr = pMMU->read8((regPB << 16) | (regPC + 1));
 	//unsigned short int pointer = cpu_readWord(cpu, (cpu->sp + adr) & 0xffff, (cpu->sp + adr + 1) & 0xffff, false);
-	unsigned short int pointer = ((pMMU->read8((adr + regSP + 1) & 0xffff) << 8)) | (pMMU->read8((adr + regSP) & 0xffff));
+	unsigned short int pointer = readWord((adr + regSP) & 0xffff, (adr + regSP + 1) & 0xffff);
 	return ((regDBR << 16) + pointer + (regY_lo | (regY_hi << 8))) & 0xffffff;
 }
 
@@ -1699,7 +1720,7 @@ int cpu5a22::stepOne()
 		case 0x4c:
 		{
 			// JMP Absolute
-			unsigned short int adr = ((pMMU->read8((regPB << 16) | (regPC+2)) << 8) | pMMU->read8((regPB << 16) | (regPC+1)));
+			unsigned short int adr = fetchOperand16();
 			regPC = (regPB << 16) | adr;
 			//regPB = (adr >> 16) & 0xff;
 			cycles = 3;
@@ -3382,7 +3403,7 @@ int cpu5a22::stepOne()
 			}
 			else 
 			{
-				unsigned short int val = (pMMU->read8(addr + 1) << 8) | pMMU->read8(addr);
+				unsigned short int val = readWord(addr, addr + 1);
 				unsigned char old_C = regP.getCarry();
 				regP.setCarry(val >> 15);
 				val = (val << 1) + old_C;
@@ -3504,7 +3525,7 @@ int cpu5a22::stepOne()
 		{
 			// Branch Long Always
 			unsigned int addr = getImmediateAddress16();
-			signed short int offset = (pMMU->read8((regPB << 16) | (addr + 1)) << 8) | pMMU->read8((regPB << 16) | addr);
+			signed short int offset = (signed short int)readWord((regPB << 16) | addr, (regPB << 16) | (addr + 1));
 			regPC+=3;
 			regPC += offset;
 			cycles = 4;
@@ -4068,7 +4089,7 @@ int cpu5a22::stepOne()
 			}
 			else
 			{
-				unsigned short int val = (pMMU->read8(addr + 1) << 8) | pMMU->read8(addr);
+				unsigned short int val = readWord(addr, addr + 1);
 				unsigned char old_C = regP.getCarry();
 				regP.setCarry(val & 1);
 				val = (old_C << 15) | (val >> 1);
@@ -4653,7 +4674,7 @@ int cpu5a22::stepOne()
 			}
 			else
 			{
-				unsigned short int val = (pMMU->read8(addr + 1) << 8) | pMMU->read8(addr);
+				unsigned short int val = readWord(addr, addr + 1);
 				unsigned char old_C = regP.getCarry();
 				regP.setCarry(val >> 15);
 				val = (val << 1) + old_C;
@@ -5212,7 +5233,7 @@ int cpu5a22::stepOne()
 			}
 			else
 			{
-				unsigned short int val = (pMMU->read8(addr + 1) << 8) | pMMU->read8(addr);
+				unsigned short int val = readWord(addr, addr + 1);
 				unsigned char old_C = regP.getCarry();
 				regP.setCarry(val & 1);
 				val = (old_C << 15) | (val >> 1);
@@ -5324,7 +5345,7 @@ int cpu5a22::stepOne()
 			}
 			else
 			{
-				unsigned short int val = (pMMU->read8(addr + 1) << 8) | pMMU->read8(addr);
+				unsigned short int val = readWord(addr, addr + 1);
 				unsigned char old_C = regP.getCarry();
 				regP.setCarry(val & 1);
 				val = (old_C << 15) | (val >> 1);
@@ -5531,7 +5552,7 @@ int cpu5a22::stepOne()
 			}
 			else
 			{
-				unsigned short int val = (pMMU->read8(addr + 1) << 8) | pMMU->read8(addr);
+				unsigned short int val = readWord(addr, addr + 1);
 				unsigned char old_C = regP.getCarry();
 				regP.setCarry(val >> 15);
 				val = (val << 1) + old_C;
@@ -5947,7 +5968,7 @@ int cpu5a22::stepOne()
 			}
 			else
 			{
-				unsigned short int val = (pMMU->read8(addr + 1) << 8) | pMMU->read8(addr);
+				unsigned short int val = readWord(addr, addr + 1);
 				unsigned char old_C = regP.getCarry();
 				regP.setCarry(val & 1);
 				val = (old_C << 15) | (val >> 1);
@@ -6435,7 +6456,7 @@ int cpu5a22::stepOne()
 			}
 			else
 			{
-				unsigned short int val = (pMMU->read8(addr + 1) << 8) | pMMU->read8(addr);
+				unsigned short int val = readWord(addr, addr + 1);
 				unsigned char old_C = regP.getCarry();
 				regP.setCarry(val >> 15);
 				val = (val << 1) + old_C;

@@ -58,6 +58,8 @@ typedef BOOL(WINAPI* PFNWGLSWAPINTERVALEXTPROC)(int interval);
 static PFNWGLSWAPINTERVALEXTPROC g_wglSwapIntervalEXT = nullptr;
 static bool             g_vsync = true;
 static bool             g_showFullscreenFps = false;
+static bool             g_noThrottle = false;
+static bool             g_noThrottleChecked = false; // UI checkbox; the "\" key enables no throttling only while held
 
 // Forward declarations of helper functions
 bool CreateDeviceWGL(HWND hWnd, WGL_WindowData* data);
@@ -150,7 +152,15 @@ void setVSync(bool vsync)
 {
     // with vsync the display refresh paces the main loop, without it the audio queue does (see the main loop)
     g_vsync = vsync && (g_wglSwapIntervalEXT != nullptr);
-    if (g_wglSwapIntervalEXT) g_wglSwapIntervalEXT(g_vsync ? 1 : 0);
+    if (g_wglSwapIntervalEXT) g_wglSwapIntervalEXT((g_vsync && !g_noThrottle) ? 1 : 0);
+}
+
+void setNoThrottle(bool noThrottle, audioSystem& theAudioSys)
+{
+    // no throttling: the emulation runs as fast as possible, vsync is suspended and the extra audio is dropped
+    g_noThrottle = noThrottle;
+    theAudioSys.setFastForward(noThrottle);
+    setVSync(g_vsync);
 }
 
 void setFullscreen(bool fullscreen)
@@ -597,6 +607,20 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
 
     renderToTexture(renderTextureHires, image_width * 2, image_height * 2, thePPU.getHiresFramebuffer(), size);
 
+    // no throttle indicator, top left
+    if (g_noThrottle)
+    {
+        const char* text = ">> NO THROTTLE";
+        ImFont* font = ImGui::GetFont();
+        const float fontSize = (std::max)(ImGui::GetFontSize() * 1.5f, viewport->Size.y / 30.0f);
+        const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+        const float margin = fontSize * 0.5f;
+        const ImVec2 pos(viewport->Pos.x + margin, viewport->Pos.y + margin * 0.5f);
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        drawList->AddRectFilled(ImVec2(pos.x - margin * 0.5f, pos.y - margin * 0.25f), ImVec2(pos.x + textSize.x + margin * 0.5f, pos.y + textSize.y + margin * 0.25f), IM_COL32(0, 0, 0, 140), 4.0f);
+        drawList->AddText(font, fontSize, pos, IM_COL32(255, 128, 0, 255), text);
+    }
+
     // fps counter, top right (F9 toggles it)
     if (g_showFullscreenFps)
     {
@@ -966,6 +990,13 @@ void displayAppoWindow(cpu5a22& theCPU,ppu& thePPU, mmu& ourMMU, debugger5a22& t
     }
 
     ImGui::SameLine();
+    ImGui::Checkbox("No throttle", &g_noThrottleChecked);
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Run as fast as possible.\nHold \\ to run unthrottled temporarily");
+    }
+
+    ImGui::SameLine();
     if (ImGui::Button("Fullscreen"))
     {
         setFullscreen(true);
@@ -1273,6 +1304,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             g_showFullscreenFps = !g_showFullscreenFps;
         }
 
+        // no throttling while "\" (top left key on italian keyboards) is held, or while the checkbox is set;
+        // the key is ignored while typing in a text field
+        const bool noThrottleKeyHeld = ImGui::IsKeyDown(ImGuiKey_Backslash) && !ImGui::GetIO().WantTextInput;
+
         bool rush = false;
         int rushToAddress = 0;
 
@@ -1296,6 +1331,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
 
         theAudioSys.setAudioOutput(isMusicOn);
 
+
+        const bool noThrottle = g_noThrottleChecked || noThrottleKeyHeld;
+        if (noThrottle != g_noThrottle)
+        {
+            setNoThrottle(noThrottle, theAudioSys);
+        }
+
         // How many frames to emulate in this loop.
         // Without vsync: one, the loop is paced on the audio queue after SwapBuffers.
         // With vsync the display refresh paces the loop:
@@ -1312,7 +1354,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
         lastLoopTime = loopTime;
 
         int framesToRun = 1;
-        if (g_vsync && (emustatus == 1))
+        if (g_noThrottle)
+        {
+            // as many frames as fit in ~16ms, so that the UI stays responsive (the loop below stops on time)
+            framesToRun = 60;
+        }
+        else if (g_vsync && (emustatus == 1))
         {
             const double samplesPerFrame = theAudioSys.sampleRate / audioSystem::framesPerSecond;
             const double queuedFrames = theAudioSys.getQueuedFrames() / samplesPerFrame;
@@ -1342,6 +1389,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
 
         for (int framesRun = 0;(emustatus == 1) && (framesRun < framesToRun);framesRun++)
         {
+            if (g_noThrottle && (framesRun > 0) && (std::chrono::steady_clock::now() - loopTime > std::chrono::milliseconds(16))) break;
 
             bool redraw = false;
             int inst = 0;
@@ -1417,7 +1465,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
         std::chrono::duration<double, std::milli> work_time = t0 - t1;
         const float targetMsPerFrame = 1000.0f / audioSystem::framesPerSecond;
 
-        if (g_vsync)
+        if (g_noThrottle)
+        {
+            // no waiting at all
+        }
+        else if (g_vsync)
         {
             // SwapBuffers already waited for the refresh; this only avoids spinning if the driver ignores the swap interval
             if (work_time.count() < 2.0) std::this_thread::sleep_for(std::chrono::milliseconds(1));

@@ -73,6 +73,12 @@ void audioSystem::feedAudiobuf(float l, float r)
 {
 	std::lock_guard<std::mutex> lock(audioQueueMutex);
 
+	// when the emulation runs unthrottled, more samples are produced than played: drop the extra ones (a few frames are kept)
+	if (fastForward && (audioQueue.size() >= (size_t)(sampleRate / framesPerSecond * 4) * 2))
+	{
+		return;
+	}
+
 	if (outputAudio)
 	{
 		audioQueue.push_back(l);

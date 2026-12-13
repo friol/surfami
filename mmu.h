@@ -97,6 +97,11 @@ private:
 	bool m_read_ophct = false;
 	bool m_read_opvct = false;
 
+	// CPU data bus (MDR): last value read or written, returned when reading unmapped addresses
+	unsigned char cpuOpenBus = 0;
+	static bool isOpenBusAddress(unsigned short int adr);
+	unsigned char readBus(unsigned int address);
+
 public:
 
 	mmu(ppu& thePPU,apu& theAPU);

@@ -278,6 +278,8 @@ void mmu::executeHDMA()
 void mmu::write8(unsigned int address, unsigned char val)
 {
 	pPPU->openBus = val;
+	cpuOpenBus = val;
+
 
 	unsigned char bank_nr = (unsigned char)(address >> 16);
 	unsigned short int adr = address & 0xffff;
@@ -725,7 +727,26 @@ void mmu::write8(unsigned int address, unsigned char val)
 	}
 }
 
+// unmapped addresses in banks $00-$3F/$80-$BF (lower 32K): reading them returns the CPU open bus
+bool mmu::isOpenBusAddress(unsigned short int adr)
+{
+	return ((adr >= 0x2000) && (adr < 0x2100)) ||
+		((adr >= 0x2181) && (adr < 0x4000)) ||
+		((adr >= 0x4000) && (adr < 0x4016)) ||
+		((adr >= 0x4018) && (adr < 0x4210)) || // $4200-$420F are write-only registers
+		((adr >= 0x4220) && (adr < 0x4300)) ||
+		(adr >= 0x4380);
+}
+
 unsigned char mmu::read8(unsigned int address)
+{
+	// every value read goes through the data bus, which keeps it (open bus)
+	const unsigned char val = readBus(address);
+	cpuOpenBus = val;
+	return val;
+}
+
+unsigned char mmu::readBus(unsigned int address)
 {
 	unsigned char bank_nr = (unsigned char)(address >> 16);
 	unsigned short int adr = address & 0xffff;
@@ -878,7 +899,8 @@ unsigned char mmu::read8(unsigned int address)
 			latchedState >>= 1;
 			latchedState |= 0x8000;
 
-			ret |= (pPPU->openBus & 0xfc);
+			// bits 2-7 are open bus
+			ret |= (cpuOpenBus & 0xfc);
 
 			if ((nmiTimen & 0x01) == 0x01)
 			{
@@ -892,19 +914,15 @@ unsigned char mmu::read8(unsigned int address)
 			// 4017h/Read - JOYB - Joypad Input Register B (R)
 			return 0xff;
 		}
-		else if (adr == 0x4200)
-		{
-			return (nmiFlag << 7);
-		}
 		else if (adr == 0x4210)
 		{
+			// RDNMI: bit 7 NMI flag (cleared by the read), bits 6-4 open bus, bits 3-0 CPU version (2)
 			bool res = nmiFlag;
 			if (res)
 			{
 				nmiFlag = false;
 			}
-			unsigned char openBusSim = (rand() % 256) & 0x70;
-			return (res << 7) | openBusSim | 0x62;
+			return (res << 7) | (cpuOpenBus & 0x70) | 0x02;
 		}
 		else if (adr == 0x4211)
 		{
@@ -913,7 +931,8 @@ unsigned char mmu::read8(unsigned int address)
 			irqTriggered = false;
 			// reading TIMEUP acknowledges the IRQ: it won't fire later if it was masked by the I flag
 			if (pCPU) pCPU->clearIRQ();
-			return val | (pPPU->openBus & 0x7f);
+			// bits 0-6 are open bus
+			return val | (cpuOpenBus & 0x7f);
 		}
 		else if (adr == 0x4212)
 		{
@@ -1073,9 +1092,19 @@ unsigned char mmu::read8(unsigned int address)
 			//return snesRAM[(bank_nr << 16) | (adr % sramSize)];
 			return snesRAM[0x206000+((adr-0x6000) % sramSize)];
 		}
-		else if (adr >= 0x2100 && adr < 0x2200)
+		else if ((adr >= 0x2144) && (adr < 0x2180))
+		{
+			// APU ports are mirrored every 4 bytes
+			return pAPU->externalRead8(0x2140 + (adr & 0x03));
+		}
+		else if (adr >= 0x2100 && adr < 0x2140)
 		{
 			return pPPU->openBus;
+		}
+		else if (isOpenBusAddress(adr))
+		{
+			// unmapped: the data bus keeps the last value transferred (e.g. Home Alone jumps to $60xx and executes the open bus value as RTS)
+			return cpuOpenBus;
 		}
 		else
 		{

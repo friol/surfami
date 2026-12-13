@@ -197,6 +197,9 @@ private:
 
 	unsigned int getImmediateAddress8();
 	unsigned int getImmediateAddress16();
+	unsigned short int fetchOperand16();
+	unsigned int fetchOperand24();
+	unsigned short int readWord(unsigned int loAddr, unsigned int hiAddr);
 	unsigned int getAbsoluteAddress16();
 	unsigned int getAbsoluteAddress16IndexedX();
 	unsigned int getAbsoluteAddress16IndexedY();
