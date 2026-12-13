@@ -129,6 +129,7 @@ private:
 	bool oamPriRot = false;
 
 	bool applyWindow(int x);
+	void checkTimerIRQ(unsigned int hDotFrom, unsigned int hDotTo, mmu& theMMU, cpu5a22& theCPU);
 
 	int windowxpos[2][2];
 	unsigned char windowTMW=0;

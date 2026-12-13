@@ -44,7 +44,7 @@ class mmu: public genericMMU
 {
 private:
 
-	cpu5a22* pCPU;
+	cpu5a22* pCPU = nullptr;
 	ppu* pPPU;
 	apu* pAPU;
 	unsigned char* snesRAM;

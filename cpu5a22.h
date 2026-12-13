@@ -247,6 +247,7 @@ public:
 
 	void triggerNMI() { nmiRequested = true; }
 	void triggerIRQ() { irqRequested = true; }
+	void clearIRQ() { irqRequested = false; }
 	//bool getNMIFlag() { return nmiFlag;  }
 	//void clearNMIFlag() { nmiFlag = false; }
 	

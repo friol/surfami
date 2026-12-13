@@ -2083,18 +2083,31 @@ void ppu::renderScanline(int scanlinenum)
 	}
 }
 
-bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
+void ppu::checkTimerIRQ(unsigned int hDotFrom, unsigned int hDotTo, mmu& theMMU, cpu5a22& theCPU)
 {
-	int hPos = internalCyclesCounter / 4;
+	/*
+		4200h bits 5-4 - H/V IRQ
+		0 = Disable, 1 = H only (every scanline at H=HTIME), 2 = V only (at V=VTIME, H=0), 3 = both (at V=VTIME, H=HTIME)
+	*/
+	const bool hEnabled = theMMU.isHIRQEnabled();
+	const bool vEnabled = theMMU.isVIRQEnabled();
+	if (!hEnabled && !vEnabled) return;
+	if (vEnabled && (scanline != theMMU.getVIRQScanline())) return;
 
-	// HIRQ
-	if (theMMU.isHIRQEnabled() && (hPos == theMMU.getHIRQPos()))
+	const unsigned int hTarget = hEnabled ? theMMU.getHIRQPos() : 0;
+	if ((hTarget >= hDotFrom) && (hTarget < hDotTo))
 	{
 		theCPU.triggerIRQ();
 		theMMU.setIrqTriggered();
 	}
+}
 
+bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
+{
+	// H position in dots: 1 dot is 4 master clocks, internalCyclesCounter counts 6 master clocks units
+	const unsigned int hDotBefore = (internalCyclesCounter * 6) / 4;
 	internalCyclesCounter += numCycles;
+	checkTimerIRQ(hDotBefore, (internalCyclesCounter * 6) / 4, theMMU, theCPU);
 
 	if ((internalCyclesCounter >= hdmaStartingPos)&&(hdmaStartedForThisLine==false))
 	{
@@ -2122,20 +2135,19 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 			OAMAddr = OAMAddrSave;
 		}
 
-		// VIRQ
-		if (theMMU.isVIRQEnabled() && (scanline==theMMU.getVIRQScanline()))
-		{
-			theCPU.triggerIRQ();
-			theMMU.setIrqTriggered();
-		}
-
+		bool frameEnded = false;
 		if (scanline >= totScanlines)
 		{
 			scanline = 0;
 			theMMU.clearNMIFlag();
 			theMMU.resetHDMA(false);
-			return true;
+			frameEnded = true;
 		}
+
+		// timer IRQ for the part of the new scanline already elapsed
+		checkTimerIRQ(0, (internalCyclesCounter * 6) / 4, theMMU, theCPU);
+
+		return frameEnded;
 	}
 
 	return false;

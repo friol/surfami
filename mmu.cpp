@@ -77,146 +77,35 @@ void mmu::DMAstart(unsigned char val)
 				//glbTheLogger.logMsg("DMA will be written to:" + sDMATargetAddr + " DMA bytes to move:" + std::to_string(byteCount) + " DMA mode: " + std::to_string(dma_mode));
 			}
 
-			if (dma_mode == 0)
+			// B-bus register offsets for each transfer unit, per DMA mode (modes 5/6/7 mirror 1/2/3)
+			static const int bAdrOffsets[8][4] = {
+				{0, 0, 0, 0},
+				{0, 1, 0, 1},
+				{0, 0, 0, 0},
+				{0, 0, 1, 1},
+				{0, 1, 2, 3},
+				{0, 1, 0, 1},
+				{0, 0, 0, 0},
+				{0, 0, 1, 1}
+			};
+
+			// the A-bus address is stepped after every byte and wraps inside its bank
+			const int aStep = (dma_step == 0) ? 1 : ((dma_step == 2) ? -1 : 0);
+			unsigned short int aAdr = (unsigned short int)(targetAddr & 0xffff);
+			unsigned int unitPos = 0;
+
+			while (byteCount > 0)
 			{
-				// 000 -> transfer 1 byte
-				while (byteCount > 0)
-				{
-					if (!dma_dir)
-					{
-						write8(0x2100 + BBusAddr, read8(targetAddr));
-					}
-					else
-					{
-						write8(targetAddr,read8(0x2100 + BBusAddr));
-					}
-
-					byteCount--;
-					snesRAM[0x4306 + (dmaChannel * 0x10)] = (unsigned char)(byteCount >> 8);
-					snesRAM[0x4305 + (dmaChannel * 0x10)] = (unsigned char)(byteCount & 0xff);
-					targetAddr += (dma_step == 0) ? 1 : ((dma_step == 2) ? -1 : 0);
-					targetAddr = (hiBank << 16) | (targetAddr & 0xffff);
-				}
-
-				snesRAM[0x4303 + (dmaChannel * 0x10)] = (targetAddr >> 8) & 0xff;
-				snesRAM[0x4302 + (dmaChannel * 0x10)] = targetAddr & 0xff;
-
-				snesRAM[0x4306 + (dmaChannel * 0x10)] = 0;
-				snesRAM[0x4305 + (dmaChannel * 0x10)] = 0;
+				dma_transferByte(aAdr, hiBank, (unsigned char)(BBusAddr + bAdrOffsets[dma_mode][unitPos & 3]), dma_dir != 0);
+				aAdr = (unsigned short int)(aAdr + aStep);
+				unitPos++;
+				byteCount--;
 			}
-			else if (dma_mode == 1)
-			{
-				//  001 -> transfer 2 bytes (xx, xx + 1) (e.g. VRAM)
-				while (byteCount>0)
-				{
-					if (!dma_dir) 
-					{
-						write8(0x2100 + BBusAddr, read8(targetAddr));
-						targetAddr += (dma_step == 0) ? 1 : ((dma_step == 2) ? -1 : 0);
-						targetAddr = (hiBank << 16) | (targetAddr & 0xffff);
-						if (!--byteCount) goto endDma1;
-						write8(0x2100 + BBusAddr+1, read8(targetAddr));
-						targetAddr += (dma_step == 0) ? 1 : ((dma_step == 2) ? -1 : 0);
-						targetAddr = (hiBank << 16) | (targetAddr & 0xffff);
-						if (!--byteCount) goto endDma1;
-					}
-					else 
-					{
-						write8(targetAddr, read8(0x2100 + BBusAddr));
-						targetAddr += (dma_step == 0) ? 1 : ((dma_step == 2) ? -1 : 0);
-						targetAddr = (hiBank << 16) | (targetAddr & 0xffff);
-						if (!--byteCount) goto endDma1;
-						write8(targetAddr, read8(0x2100 + BBusAddr + 1));
-						targetAddr += (dma_step == 0) ? 1 : ((dma_step == 2) ? -1 : 0);
-						targetAddr = (hiBank << 16) | (targetAddr & 0xffff);
-						if (!--byteCount) goto endDma1;
-					}
-					snesRAM[0x4306 + (dmaChannel * 0x10)] = (unsigned char)(byteCount >> 8);
-					snesRAM[0x4305 + (dmaChannel * 0x10)] = (unsigned char)(byteCount & 0xff);
-				}
 
-				endDma1:
-				snesRAM[0x4306 + (dmaChannel * 0x10)] = 0;
-				snesRAM[0x4305 + (dmaChannel * 0x10)] = 0;
-				
-				//snesRAM[0x4304 + (dmaChannel * 0x10)] = (targetAddr >> 16) & 0xff;
-				snesRAM[0x4303 + (dmaChannel * 0x10)] = (targetAddr >> 8) & 0xff;
-				snesRAM[0x4302 + (dmaChannel * 0x10)] = targetAddr & 0xff;
-			}
-			else if (dma_mode == 2)
-			{
-				//	002 -> transfer 2 bytes (xx, xx) (e.g. OAM / CGRAM)
-				while (byteCount > 0)
-				{
-					if (!dma_dir)
-					{
-						write8(0x2100 + BBusAddr, read8(targetAddr));
-						if (!--byteCount) goto endDma2;
-						write8(0x2100 + BBusAddr, read8(targetAddr+1));
-						if (!--byteCount) goto endDma2;
-					}
-					else
-					{
-						write8(targetAddr, read8(0x2100 + BBusAddr));
-						if (!--byteCount) goto endDma2;
-						write8(targetAddr, read8(0x2100 + BBusAddr + 1));
-						if (!--byteCount) goto endDma2;
-					}
-					snesRAM[0x4306 + (dmaChannel * 0x10)] = (unsigned char)(byteCount >> 8);
-					snesRAM[0x4305 + (dmaChannel * 0x10)] = (unsigned char)(byteCount & 0xff);
-					targetAddr += (dma_step == 0) ? 2 : ((dma_step == 2) ? -2 : 0);
-				}
-
-				endDma2:
-				snesRAM[0x4306 + (dmaChannel * 0x10)] = 0;
-				snesRAM[0x4305 + (dmaChannel * 0x10)] = 0;
-
-				snesRAM[0x4303 + (dmaChannel * 0x10)] = (targetAddr >> 8) & 0xff;
-				snesRAM[0x4302 + (dmaChannel * 0x10)] = targetAddr & 0xff;
-			}
-			else if (dma_mode == 4)
-			{
-				//	4  =  Transfer 4 bytes   xx, xx+1, xx+2, xx+3  ;eg. for BGnSC, Window, APU..
-				while (byteCount > 0)
-				{
-					if (!dma_dir)
-					{
-						write8(0x2100 + BBusAddr, read8(targetAddr));
-						if (!--byteCount) goto endDma4;
-						write8(0x2100 + BBusAddr+1, read8(targetAddr + 1));
-						if (!--byteCount) goto endDma4;
-						write8(0x2100 + BBusAddr+2, read8(targetAddr + 2));
-						if (!--byteCount) goto endDma4;
-						write8(0x2100 + BBusAddr+3, read8(targetAddr + 3));
-						if (!--byteCount) goto endDma4;
-					}
-					else
-					{
-						write8(targetAddr, read8(0x2100 + BBusAddr));
-						if (!--byteCount) goto endDma4;
-						write8(targetAddr+1, read8(0x2100 + BBusAddr + 1));
-						if (!--byteCount) goto endDma4;
-						write8(targetAddr+2, read8(0x2100 + BBusAddr + 2));
-						if (!--byteCount) goto endDma4;
-						write8(targetAddr+3, read8(0x2100 + BBusAddr + 3));
-						if (!--byteCount) goto endDma4;
-					}
-					snesRAM[0x4306 + (dmaChannel * 0x10)] = (unsigned char)(byteCount >> 8);
-					snesRAM[0x4305 + (dmaChannel * 0x10)] = (unsigned char)(byteCount & 0xff);
-					targetAddr += (dma_step == 0) ? 4 : ((dma_step == 2) ? -4 : 0);
-				}
-
-				endDma4:
-				snesRAM[0x4306 + (dmaChannel * 0x10)] = 0;
-				snesRAM[0x4305 + (dmaChannel * 0x10)] = 0;
-
-				snesRAM[0x4303 + (dmaChannel * 0x10)] = (targetAddr >> 8) & 0xff;
-				snesRAM[0x4302 + (dmaChannel * 0x10)] = targetAddr & 0xff;
-			}
-			else
-			{
-				glbTheLogger.logMsg("Error: unsupported dma mode " + std::to_string(dma_mode));
-			}
+			snesRAM[0x4306 + (dmaChannel * 0x10)] = 0;
+			snesRAM[0x4305 + (dmaChannel * 0x10)] = 0;
+			snesRAM[0x4303 + (dmaChannel * 0x10)] = (aAdr >> 8) & 0xff;
+			snesRAM[0x4302 + (dmaChannel * 0x10)] = aAdr & 0xff;
 		}
 	}
 
@@ -447,6 +336,12 @@ void mmu::write8(unsigned int address, unsigned char val)
 			nmiTimen = val;
 			vIrqEnabled= val & 0x20;
 			hIrqEnabled= val & 0x10;
+			if (!vIrqEnabled && !hIrqEnabled)
+			{
+				// disabling the H/V timer acknowledges a pending timer IRQ
+				irqTriggered = false;
+				if (pCPU) pCPU->clearIRQ();
+			}
 			return;
 		}
 		else if (adr == 0x2180)
@@ -815,7 +710,12 @@ void mmu::write8(unsigned int address, unsigned char val)
 		{
 			snesRAM[0x700000 | (adr % sramSize)] = val;
 		}
-		else snesRAM[address] = val;
+		else if ((bank_nr == 0x7e) || (bank_nr == 0x7f))
+		{
+			// WRAM
+			snesRAM[address] = val;
+		}
+		// everything else is ROM: writes are ignored (e.g. Lamborghini American Challenge clears bank 0 up to $FFFF at boot)
 	}
 }
 
@@ -1005,6 +905,8 @@ unsigned char mmu::read8(unsigned int address)
 			//	PPU Interrupts - H/V-Timer IRQ Flag (R) [Read/Ack] - TODO
 			unsigned char val = ((vIrqEnabled||hIrqEnabled) && irqTriggered) << 7;
 			irqTriggered = false;
+			// reading TIMEUP acknowledges the IRQ: it won't fire later if it was masked by the I flag
+			if (pCPU) pCPU->clearIRQ();
 			return val | (pPPU->openBus & 0x7f);
 		}
 		else if (adr == 0x4212)

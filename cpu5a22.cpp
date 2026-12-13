@@ -519,6 +519,8 @@ int cpu5a22::stepOne()
 		int hiNMIVec = pMMU->read8(0xffeb);
 		regPC = (unsigned short int)(loNMIVec | (hiNMIVec << 8));
 
+		regP.setIRQDisable(1);
+		regP.setDecimal(0);
 		regPB = 0x00;
 		nmiRequested = false;
 	}
@@ -541,6 +543,8 @@ int cpu5a22::stepOne()
 			int hiIrqVec = pMMU->read8(0xffef);
 			regPC = (unsigned short int)(loIrqVec | (hiIrqVec << 8));
 
+			regP.setIRQDisable(1);
+			regP.setDecimal(0);
 			regPB = 0x00;
 			irqRequested = false;
 		}
