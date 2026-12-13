@@ -49,6 +49,9 @@ static HGLRC            g_hRC;
 static WGL_WindowData   g_MainWindow;
 static int              g_Width;
 static int              g_Height;
+static HWND             g_hWnd;
+static bool             g_isFullscreen = false;
+static WINDOWPLACEMENT  g_prevPlacement = { sizeof(g_prevPlacement) };
 
 // Forward declarations of helper functions
 bool CreateDeviceWGL(HWND hWnd, WGL_WindowData* data);
@@ -137,7 +140,34 @@ void prepareVRAMViewerTexture(GLuint& image_texture, int image_width, int image_
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, image_width, image_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, image_data);
 }
 
-void renderToTexture(GLuint image_texture,int image_width,int image_height,unsigned char* image_data)
+void setFullscreen(bool fullscreen)
+{
+    if (fullscreen == g_isFullscreen) return;
+
+    DWORD style = ::GetWindowLong(g_hWnd, GWL_STYLE);
+    if (fullscreen)
+    {
+        // borderless window covering the whole monitor
+        MONITORINFO mi = { sizeof(mi) };
+        if (::GetWindowPlacement(g_hWnd, &g_prevPlacement) && ::GetMonitorInfo(::MonitorFromWindow(g_hWnd, MONITOR_DEFAULTTOPRIMARY), &mi))
+        {
+            ::SetWindowLong(g_hWnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+            ::SetWindowPos(g_hWnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            g_isFullscreen = true;
+        }
+    }
+    else
+    {
+        ::SetWindowLong(g_hWnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+        ::SetWindowPlacement(g_hWnd, &g_prevPlacement);
+        ::SetWindowPos(g_hWnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        g_isFullscreen = false;
+    }
+}
+
+void renderToTexture(GLuint image_texture,int image_width,int image_height,unsigned char* image_data,ImVec2 displaySize=ImVec2(0,0))
 {
     glBindTexture(GL_TEXTURE_2D, image_texture);
 
@@ -153,7 +183,11 @@ void renderToTexture(GLuint image_texture,int image_width,int image_height,unsig
         image_data
     );
 
-    if (image_width > 256)
+    if ((displaySize.x > 0) && (displaySize.y > 0))
+    {
+        ImGui::Image((void*)(intptr_t)image_texture, displaySize);
+    }
+    else if (image_width > 256)
     {
         ImGui::Image((void*)(intptr_t)image_texture, ImVec2((float)image_width, (float)image_height));
     }
@@ -525,8 +559,49 @@ void displayVRAMViewerWindow(GLuint renderTexture,int image_width,int image_heig
     ImGui::End();
 }
 
+void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_width, int image_height, bool& isWindowFocused, ppu& thePPU)
+{
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->Pos);
+    ImGui::SetNextWindowSize(viewport->Size);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 1));
+    ImGui::Begin("SNES TV Output Fullscreen", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
+
+    // the game receives the keyboard input while in fullscreen
+    isWindowFocused = true;
+
+    // hide the mouse cursor (the win32 backend calls SetCursor(nullptr) for ImGuiMouseCursor_None)
+    ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+
+    // biggest size that fits the screen keeping the SNES aspect ratio, centered
+    const float srcW = (float)image_width * 2, srcH = (float)image_height * 2;
+    const float scale = (std::min)(viewport->Size.x / srcW, viewport->Size.y / srcH);
+    const ImVec2 size(srcW * scale, srcH * scale);
+    ImGui::SetCursorPos(ImVec2((viewport->Size.x - size.x) * 0.5f, (viewport->Size.y - size.y) * 0.5f));
+
+    renderToTexture(renderTextureHires, image_width * 2, image_height * 2, thePPU.getHiresFramebuffer(), size);
+
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+    {
+        setFullscreen(false);
+    }
+}
+
 void displaySNESScreenWindow(GLuint renderTextureHires, int image_width, int image_height,bool& isWindowFocused,ppu& thePPU)
 {
+    if (g_isFullscreen)
+    {
+        displaySNESScreenWindowFullscreen(renderTextureHires, image_width, image_height, isWindowFocused, thePPU);
+        return;
+    }
+
     ImGui::Begin("SNES TV Output");
 
     if (ImGui::IsWindowFocused())
@@ -838,6 +913,16 @@ void displayAppoWindow(cpu5a22& theCPU,ppu& thePPU, mmu& ourMMU, debugger5a22& t
     if (ImGui::Checkbox("Music", &isMusicOn))
     {
     }
+
+    ImGui::SameLine();
+    if (ImGui::Button("Fullscreen"))
+    {
+        setFullscreen(true);
+    }
+    if (ImGui::IsItemHovered())
+    {
+        ImGui::SetTooltip("Press Esc to exit fullscreen");
+    }
     
     //std::string reg4200 = "Reg 0x4200: " + std::to_string(ourMMU.get4200());
     //ImGui::Text(reg4200.c_str());
@@ -863,6 +948,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
     WNDCLASSEXW wc = { sizeof(wc), CS_OWNDC, WndProc, 0L, 0L, GetModuleHandle(nullptr), nullptr, nullptr, nullptr, nullptr, L"surFami", nullptr };
     ::RegisterClassExW(&wc);
     HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"surFami", WS_OVERLAPPEDWINDOW, 100, 100, 1520, 800, nullptr, nullptr, wc.hInstance, nullptr);
+    g_hWnd = hwnd;
 
     // Initialize OpenGL
     if (!CreateDeviceWGL(hwnd, &g_MainWindow))
@@ -1125,17 +1211,20 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
         bool rushSPC = false;
         unsigned short int rushToSPCAddress = 0;
 
-        displayAppoWindow(theCPU,thePPU, theMMU, theDebugger5a22,theDebuggerSPC700, fileDialog,romLoadingLog, emustatus,isInitialOpening,isMusicOn);
-        displayRomLoadingLogWindow(romLoadingLog);
-        displayDebugWindow(theCPU, theDebugger5a22,theMMU,isDebugWindowFocused,rush,rushToAddress,jumpToAppoBuf,totCPUCycles,emustatus,thePPU);
-        displaySPCDebugWindow(thePPU, theMMU, theCPU,theAPU, theDebuggerSPC700,rushSPC,rushToSPCAddress,emustatus,theAudioSys);
-        displayRegistersWindow(theCPU,thePPU,totCPUCycles);
-        displaySPCRegistersWindow(theAPU);
-        displayPaletteWindow(thePPU);
-        displayLogWindow();
-        //displayVRAMViewerWindow(vramRenderTexture, thePPU.getVRAMViewerXsize(), thePPU.getVRAMViewerYsize(), thePPU.getVRAMViewerBitmap(),thePPU);
+        if (!g_isFullscreen)
+        {
+            displayAppoWindow(theCPU, thePPU, theMMU, theDebugger5a22, theDebuggerSPC700, fileDialog, romLoadingLog, emustatus, isInitialOpening, isMusicOn);
+            displayRomLoadingLogWindow(romLoadingLog);
+            displayDebugWindow(theCPU, theDebugger5a22, theMMU, isDebugWindowFocused, rush, rushToAddress, jumpToAppoBuf, totCPUCycles, emustatus, thePPU);
+            displaySPCDebugWindow(thePPU, theMMU, theCPU, theAPU, theDebuggerSPC700, rushSPC, rushToSPCAddress, emustatus, theAudioSys);
+            displayRegistersWindow(theCPU, thePPU, totCPUCycles);
+            displaySPCRegistersWindow(theAPU);
+            displayPaletteWindow(thePPU);
+            displayLogWindow();
+            //displayVRAMViewerWindow(vramRenderTexture, thePPU.getVRAMViewerXsize(), thePPU.getVRAMViewerYsize(), thePPU.getVRAMViewerBitmap(),thePPU);
+        }
         displaySNESScreenWindow(screenRenderTextureHires,thePPU.getPPUResolutionX(), thePPU.getPPUResolutionY(), isTVWindowFocused,thePPU);
-        displayMemoryWindow(theMMU,thePPU,baseMemoryAddress);
+        if (!g_isFullscreen) displayMemoryWindow(theMMU,thePPU,baseMemoryAddress);
 
         theAudioSys.setAudioOutput(isMusicOn);
 

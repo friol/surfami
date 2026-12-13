@@ -2099,7 +2099,8 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 	if ((internalCyclesCounter >= hdmaStartingPos)&&(hdmaStartedForThisLine==false))
 	{
 		hdmaStartedForThisLine = true;
-		theMMU.executeHDMA();
+		// HDMA transfers happen only on visible scanlines, never during vblank
+		if (scanline < vblankStartScanline) theMMU.executeHDMA();
 	}
 
 	if (internalCyclesCounter >= cyclesPerScanline)
