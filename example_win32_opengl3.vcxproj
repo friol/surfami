@@ -173,6 +173,78 @@
     <ClCompile Include="mmu.cpp" />
     <ClCompile Include="ppu.cpp" />
     <ClCompile Include="romLoader.cpp" />
+    <ClCompile Include="thirdparty\lzma\7zAlloc.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\7zArcIn.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\7zBuf.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\7zCrc.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\7zCrcOpt.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\7zDec.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\7zStream.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\Bcj2.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\Bra.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\Bra86.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\BraIA64.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\CpuArch.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\Delta.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\Lzma2Dec.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\LzmaDec.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\Ppmd7.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\lzma\Ppmd7Dec.c">
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>Z7_PPMD_SUPPORT;Z7_EXTRACT_ONLY;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="thirdparty\miniz\miniz.c">
+      <WarningLevel>Level3</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="romArchive.cpp" />
     <ClCompile Include="spc700tester.cpp" />
     <ClCompile Include="testMMU.cpp" />
   </ItemGroup>
@@ -195,6 +267,7 @@
     <ClInclude Include="ppu.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="romLoader.h" />
+    <ClInclude Include="romArchive.h" />
     <ClInclude Include="spc700tester.h" />
     <ClInclude Include="testMMU.h" />
   </ItemGroup>

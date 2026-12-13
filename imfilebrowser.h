@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <set>
 #include <string>
@@ -102,6 +103,16 @@ namespace ImGui
         // this function will pre-fill the input dialog with a filename.
         void SetInputName(std::string_view input);
 
+        // archive browsing (surFami): double-clicking a file with one of the given
+        // extensions shows the entries returned by lister, like a directory.
+        // when an entry is chosen, GetSelected returns the archive path and
+        // GetSelectedArchiveEntry the entry name.
+        using ArchiveLister = std::function<bool(const std::filesystem::path &archive, std::vector<std::string> &entries)>;
+        void SetArchiveLister(const std::vector<std::string> &archiveExtensions, ArchiveLister lister);
+
+        // entry chosen inside an archive, empty if the selection is a regular file
+        std::string GetSelectedArchiveEntry() const;
+
     private:
 
         template <class Functor>
@@ -127,6 +138,10 @@ namespace ImGui
         static std::string ToLower(const std::string &s);
 
         void UpdateFileRecords();
+
+        bool IsArchive(const std::filesystem::path &extension) const;
+        bool EnterArchive(const std::filesystem::path &archive);
+        void LeaveArchive();
 
         void SetPwdUncatched(const std::filesystem::path &pwd);
 
@@ -178,6 +193,11 @@ namespace ImGui
 
         std::string openNewDirLabel_;
         std::unique_ptr<std::array<char, INPUT_NAME_BUF_SIZE>> newDirNameBuf_;
+
+        std::vector<std::string> archiveExtensions_;
+        ArchiveLister archiveLister_;
+        bool inArchive_ = false;
+        std::filesystem::path archivePath_;
 
 #ifdef _WIN32
         uint32_t drives_;
@@ -245,6 +265,11 @@ inline ImGui::FileBrowser &ImGui::FileBrowser::operator=(
     rangeSelectionStart_ = copyFrom.rangeSelectionStart_;
 
     fileRecords_ = copyFrom.fileRecords_;
+
+    archiveExtensions_ = copyFrom.archiveExtensions_;
+    archiveLister_     = copyFrom.archiveLister_;
+    inArchive_         = copyFrom.inArchive_;
+    archivePath_       = copyFrom.archivePath_;
 
     *inputNameBuf_ = *copyFrom.inputNameBuf_;
 
@@ -447,6 +472,12 @@ inline void ImGui::FileBrowser::Display()
         SetPwd(newPwd);
     }
 
+    if(inArchive_)
+    {
+        SameLine();
+        Text("[%s]", u8StrToStr(archivePath_.filename().u8string()).c_str());
+    }
+
     SameLine();
 
     if(SmallButton("*"))
@@ -512,6 +543,7 @@ inline void ImGui::FileBrowser::Display()
 
     float reserveHeight = GetFrameHeightWithSpacing();
     std::filesystem::path newPwd; bool setNewPwd = false;
+    std::filesystem::path archiveToEnter; bool leaveArchive = false;
     if(!(flags_ & ImGuiFileBrowserFlags_SelectDirectory) &&
        (flags_ & ImGuiFileBrowserFlags_EnterNewFilename))
         reserveHeight += GetFrameHeightWithSpacing();
@@ -533,7 +565,7 @@ inline void ImGui::FileBrowser::Display()
             {
                 continue;
             }
-            if(!rsc.isDir && !IsExtensionMatched(rsc.extension))
+            if(!rsc.isDir && !inArchive_ && !IsExtensionMatched(rsc.extension))
             {
                 continue;
             }
@@ -625,11 +657,20 @@ inline void ImGui::FileBrowser::Display()
 
             if(IsItemClicked(0) && IsMouseDoubleClicked(0))
             {
-                if(rsc.isDir)
+                if(rsc.isDir && inArchive_)
+                {
+                    // ".." is the only directory shown inside an archive
+                    leaveArchive = true;
+                }
+                else if(rsc.isDir)
                 {
                     setNewPwd = true;
                     newPwd = (rsc.name != "..") ? (pwd_ / rsc.name) :
                                                       pwd_.parent_path();
+                }
+                else if(!inArchive_ && IsArchive(rsc.extension))
+                {
+                    archiveToEnter = pwd_ / rsc.name;
                 }
                 else if(!(flags_ & ImGuiFileBrowserFlags_SelectDirectory))
                 {
@@ -644,6 +685,14 @@ inline void ImGui::FileBrowser::Display()
     if(setNewPwd)
     {
         SetPwd(newPwd);
+    }
+    else if(leaveArchive)
+    {
+        LeaveArchive();
+    }
+    else if(!archiveToEnter.empty())
+    {
+        EnterArchive(archiveToEnter);
     }
 
     if(!(flags_ & ImGuiFileBrowserFlags_SelectDirectory) &&
@@ -782,7 +831,66 @@ inline std::filesystem::path ImGui::FileBrowser::GetSelected() const
     {
         return pwd_;
     }
+    if(inArchive_)
+    {
+        return archivePath_;
+    }
     return pwd_ / *selectedFilenames_.begin();
+}
+
+inline std::string ImGui::FileBrowser::GetSelectedArchiveEntry() const
+{
+    if(!inArchive_ || selectedFilenames_.empty())
+    {
+        return std::string();
+    }
+    return selectedFilenames_.begin()->string();
+}
+
+inline void ImGui::FileBrowser::SetArchiveLister(
+    const std::vector<std::string> &archiveExtensions, ArchiveLister lister)
+{
+    archiveExtensions_.clear();
+    for(auto &ext : archiveExtensions)
+    {
+        archiveExtensions_.push_back(ToLower(ext));
+    }
+    archiveLister_ = std::move(lister);
+}
+
+inline bool ImGui::FileBrowser::IsArchive(const std::filesystem::path &extension) const
+{
+    if(!archiveLister_)
+    {
+        return false;
+    }
+    const std::string ext = ToLower(u8StrToStr(extension.u8string()));
+    return std::find(archiveExtensions_.begin(), archiveExtensions_.end(), ext) != archiveExtensions_.end();
+}
+
+inline bool ImGui::FileBrowser::EnterArchive(const std::filesystem::path &archive)
+{
+    std::vector<std::string> entries;
+    if(!archiveLister_ || !archiveLister_(archive, entries))
+    {
+        statusStr_ = "cannot open " + u8StrToStr(archive.filename().u8string());
+        return false;
+    }
+
+    inArchive_ = true;
+    archivePath_ = archive;
+    UpdateFileRecords();
+    selectedFilenames_.clear();
+    (*inputNameBuf_)[0] = '\0';
+    return true;
+}
+
+inline void ImGui::FileBrowser::LeaveArchive()
+{
+    inArchive_ = false;
+    UpdateFileRecords();
+    selectedFilenames_.clear();
+    (*inputNameBuf_)[0] = '\0';
 }
 
 inline std::vector<std::filesystem::path>
@@ -904,6 +1012,26 @@ inline void ImGui::FileBrowser::UpdateFileRecords()
 {
     fileRecords_ = { FileRecord{ true, "..", "[D] ..", "" } };
 
+    if(inArchive_)
+    {
+        // list the archive entries, in archive order
+        std::vector<std::string> entries;
+        if(archiveLister_ && archiveLister_(archivePath_, entries))
+        {
+            for(auto &entry : entries)
+            {
+                FileRecord rcd;
+                rcd.isDir = false;
+                rcd.name = entry;
+                rcd.extension = rcd.name.extension();
+                rcd.showName = "[F] " + entry;
+                fileRecords_.push_back(rcd);
+            }
+        }
+        ClearRangeSelectionState();
+        return;
+    }
+
     for(auto &p : std::filesystem::directory_iterator(pwd_))
     {
         FileRecord rcd;
@@ -929,7 +1057,7 @@ inline void ImGui::FileBrowser::UpdateFileRecords()
 
         rcd.extension = p.path().filename().extension();
 
-        rcd.showName = (rcd.isDir ? "[D] " : "[F] ") +
+        rcd.showName = (rcd.isDir ? "[D] " : (IsArchive(rcd.extension) ? "[Z] " : "[F] ")) +
                        u8StrToStr(p.path().filename().u8string());
         fileRecords_.push_back(rcd);
     }
@@ -945,6 +1073,7 @@ inline void ImGui::FileBrowser::UpdateFileRecords()
 
 inline void ImGui::FileBrowser::SetPwdUncatched(const std::filesystem::path &pwd)
 {
+    inArchive_ = false;
     pwd_ = absolute(pwd);
     UpdateFileRecords();
     selectedFilenames_.clear();

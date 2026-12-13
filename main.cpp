@@ -31,6 +31,7 @@
 
 #include "audioSystem.h"
 #include "romLoader.h"
+#include "romArchive.h"
 #include "mmu.h"
 #include "ppu.h"
 #include "apu.h"
@@ -787,9 +788,28 @@ void displayAppoWindow(cpu5a22& theCPU,ppu& thePPU, mmu& ourMMU, debugger5a22& t
     std::vector<debugInfoRec>* pOpcodeList = theDebugger5a22.getOpcodesList();
     std::vector<dbgSPC700info>* pSPCOpcodeList = theDebuggerSPC.getOpcodesList();
 
-    fileDialog.SetTitle("Load SNES ROM");
-    fileDialog.SetTypeFilters({ ".smc", ".sfc" });
-    fileDialog.SetPwd("D:\\romz\\nintendo\\snes\\");
+    static bool fileDialogInited = false;
+    if (!fileDialogInited)
+    {
+        // only once, otherwise the browser would be reset every frame
+        fileDialogInited = true;
+        fileDialog.SetTitle("Load SNES ROM");
+        fileDialog.SetTypeFilters({ ".smc", ".sfc", ".zip", ".7z" });
+        fileDialog.SetPwd("D:\\romz\\nintendo\\snes\\");
+
+        // double-clicking a .zip/.7z shows the ROMs inside it (all the files if there's no ROM)
+        fileDialog.SetArchiveLister({ ".zip", ".7z" }, [](const std::filesystem::path& archive, std::vector<std::string>& entries)
+        {
+            std::vector<std::string> allEntries;
+            std::string errorMsg;
+            if (!listArchiveEntries(archive.string(), allEntries, errorMsg)) return false;
+
+            entries.clear();
+            for (auto& e : allEntries) if (isRomFileName(e)) entries.push_back(e);
+            if (entries.empty()) entries = allEntries;
+            return true;
+        });
+    }
 
     if (isInitialOpening)
     {
@@ -811,12 +831,13 @@ void displayAppoWindow(cpu5a22& theCPU,ppu& thePPU, mmu& ourMMU, debugger5a22& t
     if (fileDialog.HasSelected())
     {
         std::string romName = fileDialog.GetSelected().string();
-        glbTheLogger.logMsg("Ok, trying to load rom:" + romName);
+        std::string archiveEntry = fileDialog.GetSelectedArchiveEntry();
+        glbTheLogger.logMsg("Ok, trying to load rom:" + romName + (archiveEntry.empty() ? "" : " [" + archiveEntry + "]"));
 
         bool isHiRom = false;
         int snesStandard = 0;
         romLoader theRomLoader;
-        if (theRomLoader.loadRom(romName, ourMMU, romLoadingLog, isHiRom, snesStandard)==0)
+        if (theRomLoader.loadRom(romName, ourMMU, romLoadingLog, isHiRom, snesStandard, archiveEntry)==0)
         {
             ourMMU.setStandard(snesStandard);
             ourMMU.setHiRom(isHiRom);
@@ -917,7 +938,7 @@ void displayAppoWindow(cpu5a22& theCPU,ppu& thePPU, mmu& ourMMU, debugger5a22& t
     }
     if (ImGui::IsItemHovered())
     {
-        ImGui::SetTooltip("Press Esc to exit fullscreen");
+        ImGui::SetTooltip("F11 toggles fullscreen, Esc exits");
     }
     
     //std::string reg4200 = "Reg 0x4200: " + std::to_string(ourMMU.get4200());
@@ -1200,6 +1221,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
+
+        // F11 toggles fullscreen
+        if (ImGui::IsKeyPressed(ImGuiKey_F11, false))
+        {
+            setFullscreen(!g_isFullscreen);
+        }
 
         bool rush = false;
         int rushToAddress = 0;

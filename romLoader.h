@@ -15,12 +15,13 @@ class romLoader
 private:
 
 	void checkRomType(std::vector<unsigned char>* romContents, bool& isHirom, int& standard, std::vector<std::string>& loadLog,unsigned int& sramSz);
-	std::vector<unsigned char> readFile(std::string& filename,int& error);
+	std::vector<unsigned char> readFile(std::string& filename,const std::string& archiveEntry,int& error,std::vector<std::string>& loadLog);
 
 public:
 
 	romLoader();
-	int loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>& loadLog, bool& isHirom, int& videoStandard);
+	// archiveEntry: file to load when romPath is a .zip/.7z archive (empty = first ROM found)
+	int loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>& loadLog, bool& isHirom, int& videoStandard,const std::string& archiveEntry="");
 };
 
 #endif

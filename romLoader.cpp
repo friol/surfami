@@ -1,15 +1,36 @@
 
 #include "romLoader.h"
+#include "romArchive.h"
 
 romLoader::romLoader()
 {
 }
 
-std::vector<unsigned char> romLoader::readFile(std::string& filename,int& error)
+std::vector<unsigned char> romLoader::readFile(std::string& filename,const std::string& archiveEntry,int& error,std::vector<std::string>& loadLog)
 {
 	std::vector<unsigned char> vec;
 
 	error = 0;
+
+	if (isRomArchive(filename))
+	{
+		std::string entryName, errorMsg;
+		if (!readRomFromArchive(filename, archiveEntry, vec, entryName, errorMsg))
+		{
+			loadLog.push_back("Archive error: " + errorMsg);
+			error = 1;
+			return vec;
+		}
+		loadLog.push_back("Reading [" + entryName + "] from archive");
+
+		// skip the 512 bytes copier header, if present
+		if (((vec.size() % 1024) != 0) && (vec.size() > 512))
+		{
+			vec.erase(vec.begin(), vec.begin() + 512);
+		}
+		return vec;
+	}
+
 	std::ifstream file(filename, std::ios::binary);
 	if (!file)
 	{
@@ -163,14 +184,14 @@ void romLoader::checkRomType(std::vector<unsigned char>* romContents, bool& isHi
 	loadLog.push_back("ROM is NTSC");
 }
 
-int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>& loadLog,bool& isHirom,int& videoStandard)
+int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>& loadLog,bool& isHirom,int& videoStandard,const std::string& archiveEntry)
 {
 	std::vector<unsigned char> romContents;
 
 	loadLog.push_back("Loading rom [" + romPath+"]");
 
 	int error = 0;
-	romContents = readFile(romPath,error);
+	romContents = readFile(romPath,archiveEntry,error,loadLog);
 	if (error != 0)
 	{
 		loadLog.push_back("Error loading rom.");
