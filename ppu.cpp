@@ -173,17 +173,12 @@ void ppu::writeOAM(unsigned char val)
 	}
 }
 
-unsigned char ppu::vmDataRead(unsigned int port)
+// applies the VMAIN address translation (bits 2-3) to a VRAM word address
+unsigned short int ppu::translateVramAddress(unsigned short int adr)
 {
-	//	PPU - VMDATAL - VRAM Write - Low (R)
-	//	PPU - VMDATAH - VRAM Write - High (R)
-
-	unsigned short int adr = (vramAddressUpper << 8) | vramAddressLower;
-	unsigned char _v_hi_lo = vmainVRAMAddrIncrMode >> 7;
 	unsigned char _v_trans = (vmainVRAMAddrIncrMode & 0b1100) >> 2;
-	unsigned char _v_step = vmainVRAMAddrIncrMode & 0b11;
 	unsigned short int _t_st, _t_off, _t_in;
-	
+
 	switch (_v_trans)
 	{ 
 		//	PPU - Apply address translation if necessary (leftshift thrice lower 8, 9 or 10 bits)
@@ -209,22 +204,30 @@ unsigned char ppu::vmDataRead(unsigned int port)
 			break;
 	}
 
-	if (((port == 0x2139 && !_v_hi_lo) || (port == 0x213a && _v_hi_lo)) && _v_trans != 0)
+	return adr;
+}
+
+unsigned char ppu::vmDataRead(unsigned int port)
+{
+	//	PPU - VMDATALREAD/VMDATAHREAD - VRAM Data Read (R)
+	// reads return the prefetch latch; the read selected by VMAIN bit 7 reloads the latch from the current address
+	// and then increments the address (so after setting the address, the first read is a dummy one)
+
+	const unsigned char result = (port == 0x2139) ? (vramReadLatch & 0xff) : (vramReadLatch >> 8);
+
+	const unsigned char _v_hi_lo = vmainVRAMAddrIncrMode >> 7;
+	if ((port == 0x2139 && !_v_hi_lo) || (port == 0x213a && _v_hi_lo))
 	{
 		unsigned short int _t = (vramAddressUpper << 8) | vramAddressLower;
-		switch (_v_step)
-		{
-		case 0b00: _t += 1;	break;
-		case 0b01: _t += 32; break;
-		case 0b10: _t += 128; break;
-		case 0b11: _t += 128; break;
-		default: break;
-		}
+		vramReadLatch = vram[translateVramAddress(_t) & 0x7fff];
+
+		const unsigned short int increments[] = { 1, 32, 128, 128 };
+		_t += increments[vmainVRAMAddrIncrMode & 0b11];
 		vramAddressLower = _t & 0xff;
 		vramAddressUpper = _t >> 8;
 	}
 
-	return (port == 0x2139) ? vram[adr & 0x7fff] & 0xff : vram[adr & 0x7fff] >> 8;
+	return result;
 }
 
 void ppu::setPalarrColor(int idx)
@@ -329,11 +332,14 @@ void ppu::writeRegister(int reg, unsigned char val)
 	{
 		// 2116h - VMADDL - VRAM Address (lower 8bit) (W)
 		vramAddressLower = val;
+		// writing the address prefetches the word for $2139/$213A reads
+		vramReadLatch = vram[translateVramAddress((vramAddressUpper << 8) | vramAddressLower) & 0x7fff];
 	}
 	else if (reg == 0x2117)
 	{
 		// 2117h - VMADDH - VRAM Address (higher 8bit) (W)
 		vramAddressUpper = val;
+		vramReadLatch = vram[translateVramAddress((vramAddressUpper << 8) | vramAddressLower) & 0x7fff];
 	}
 	else if ((reg == 0x2118)||(reg==0x2119))
 	{
@@ -1356,33 +1362,50 @@ unsigned char ppu::getPixelForMode7(int x, int layer, bool priority)
 	return pixel;
 }
 
+// fills the BG1 layer buffers (and BG2 when EXTBG is enabled) with the mode 7 scanline; mixLayers composes them with sprites,
+// windows and color math like for the other modes. Color 0 is transparent.
 void ppu::renderMode7Scanline(int scanlinenum)
 {
 	calculateMode7Starts(scanlinenum);
 
-	unsigned char* pBuf = &screenFramebuffer[(scanlinenum * ppuResolutionX * 4)];
+	const bool extBg = (setini & 0x40) != 0;
+
 	for (int x = 0;x < 256;x++)
 	{
-		int colNum = getPixelForMode7(x, 0, false);
+		const int colNum = getPixelForMode7(x, 0, false);
 
-		if ((cgwSel & 0x01) == 0)
+		// BG1: 8-bit color, no priority
+		if (colNum != 0)
 		{
-			*pBuf = palarrLookup[(colNum * 3) + 0]; pBuf++;
-			*pBuf = palarrLookup[(colNum * 3) + 1]; pBuf++;
-			*pBuf = palarrLookup[(colNum * 3) + 2]; pBuf++;
-			*pBuf = 0xff; pBuf++;
+			unsigned char* pCol = &bgColorAppo[0][x * 4];
+			if ((cgwSel & 0x01) == 0)
+			{
+				pCol[0] = palarrLookup[(colNum * 3) + 0];
+				pCol[1] = palarrLookup[(colNum * 3) + 1];
+				pCol[2] = palarrLookup[(colNum * 3) + 2];
+			}
+			else
+			{
+				// direct color
+				pCol[0] = (unsigned char)((((colNum & 0x7) << 2) | ((colNum & 0x100) >> 7)) << 3);
+				pCol[1] = (unsigned char)((((colNum & 0x38) >> 1) | ((colNum & 0x200) >> 8)) << 3);
+				pCol[2] = (unsigned char)((((colNum & 0xc0) >> 3) | ((colNum & 0x400) >> 8)) << 3);
+			}
+			pCol[3] = 0xff;
+			bgIsTransparentAppo[0][x] = false;
+			bgPriorityAppo[0][x] = 0;
 		}
-		else
+
+		// EXTBG BG2: 7-bit color, bit 7 is the priority
+		if (extBg && ((colNum & 0x7f) != 0))
 		{
-			// direct color
-			unsigned char red = (unsigned char)((((colNum & 0x7) << 2) | ((colNum & 0x100) >> 7))<<3);
-			unsigned char green = (unsigned char)((((colNum & 0x38) >> 1) | ((colNum & 0x200) >> 8))<<3);
-			unsigned char blue = (unsigned char)((((colNum & 0xc0) >> 3) | ((colNum & 0x400) >> 8))<<3);
-			
-			*pBuf = red; pBuf++;
-			*pBuf = green; pBuf++;
-			*pBuf = blue; pBuf++;
-			*pBuf = 0xff; pBuf++;
+			unsigned char* pCol = &bgColorAppo[1][x * 4];
+			pCol[0] = palarrLookup[((colNum & 0x7f) * 3) + 0];
+			pCol[1] = palarrLookup[((colNum & 0x7f) * 3) + 1];
+			pCol[2] = palarrLookup[((colNum & 0x7f) * 3) + 2];
+			pCol[3] = 0xff;
+			bgIsTransparentAppo[1][x] = false;
+			bgPriorityAppo[1][x] = (unsigned char)(colNum >> 7);
 		}
 	}
 }
@@ -1530,6 +1553,10 @@ static const ppuLayerPriority layerOrderMode1Bg3Priority[] = {
 static const ppuLayerPriority layerOrderMode2to5[] = {
 	{4,3}, {0,1}, {4,2}, {1,1}, {4,1}, {0,0}, {4,0}, {1,0}
 };
+// mode 7: BG1 has no priority bit; BG2 exists only with EXTBG and uses pixel bit 7 as priority
+static const ppuLayerPriority layerOrderMode7[] = {
+	{4,3}, {4,2}, {1,1}, {4,1}, {0,0}, {4,0}, {1,0}
+};
 
 void ppu::getLayerOrder(int screenMode, bool bg3Priority, const ppuLayerPriority*& order, int& len)
 {
@@ -1541,6 +1568,10 @@ void ppu::getLayerOrder(int screenMode, bool bg3Priority, const ppuLayerPriority
 	{
 		if (bg3Priority) { order = layerOrderMode1Bg3Priority; len = (int)(sizeof(layerOrderMode1Bg3Priority) / sizeof(layerOrderMode1Bg3Priority[0])); }
 		else { order = layerOrderMode1; len = (int)(sizeof(layerOrderMode1) / sizeof(layerOrderMode1[0])); }
+	}
+	else if (screenMode == 7)
+	{
+		order = layerOrderMode7; len = (int)(sizeof(layerOrderMode7) / sizeof(layerOrderMode7[0]));
 	}
 	else
 	{
@@ -1693,6 +1724,7 @@ void ppu::renderScanline(int scanlinenum)
 	}
 
 	resetAppoBuffers();
+
 
 	// rendering depends on screen mode
 	int screenMode = (bgMode & 0x07);
@@ -1926,19 +1958,7 @@ void ppu::renderScanline(int scanlinenum)
 			renderSpritesScanline(scanlinenum);
 		}
 
-		unsigned char* pfbuf = &screenFramebuffer[scanlinenum * ppuResolutionX * 4];
-		for (int x = 0;x < 256;x++)
-		{
-			if (!objIsTransparentAppo[x])
-			{
-				*pfbuf = objColorAppo[(x * 4) + 0]; pfbuf++;
-				*pfbuf = objColorAppo[(x * 4) + 1]; pfbuf++;
-				*pfbuf = objColorAppo[(x * 4) + 2]; pfbuf++;
-				*pfbuf = 0xff; pfbuf++;
-			}
-			else pfbuf += 4;
-		}
-
+		mixLayers(scanlinenum, screenMode);
 		upskaleToHires(scanlinenum);
 	}
 

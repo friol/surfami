@@ -40,6 +40,8 @@ private:
 	unsigned char vmainVRAMAddrIncrMode;
 	unsigned char vramAddressLower;
 	unsigned char vramAddressUpper;
+	unsigned short int vramReadLatch = 0; // prefetch buffer for $2139/$213A reads
+	unsigned short int translateVramAddress(unsigned short int adr);
 
 	int bgMode;
 	int bgTileBaseAddress=0;
