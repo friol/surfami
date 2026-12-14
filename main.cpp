@@ -8,6 +8,7 @@
 */
 
 #include "imgui.h"
+#include "imgui_internal.h" // BeginViewportSideBar, for the status bar
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_win32.h"
 
@@ -60,6 +61,150 @@ static bool             g_vsync = true;
 static bool             g_showFullscreenFps = false;
 static bool             g_noThrottle = false;
 static bool             g_noThrottleChecked = false; // UI checkbox; the "\" key enables no throttling only while held
+
+// debug windows that can be shown/hidden from the Window menu; visibility is saved in imgui.ini ([surFami][Windows] section)
+enum surfamiWindow
+{
+    WND_REGISTERS, WND_SPC_REGISTERS, WND_CPU_DEBUGGER, WND_SPC_DEBUGGER, WND_PALETTE, WND_MEMORY, WND_LOG, WND_ROM_LOG, WND_COUNT
+};
+
+struct surfamiWindowToggle
+{
+    const char* menuName;
+    const char* iniKey;
+    bool visible;
+};
+
+static surfamiWindowToggle g_windows[WND_COUNT] =
+{
+    { "Registers window", "Registers", true },
+    { "SPC700 Registers window", "SPC700Registers", true },
+    { "5A22/65C816 Debuggah", "CPUDebugger", true },
+    { "SPC700 Debuggah", "SPC700Debugger", true },
+    { "Palette window", "Palette", true },
+    { "Memory viewer", "Memory", true },
+    { "Log window", "Log", true },
+    { "ROM loading log window", "ROMLoadingLog", true },
+};
+
+// main window position/size, saved in imgui.ini ([surFami][MainWindow] section)
+struct surfamiMainWindowSettings
+{
+    int x = 0, y = 0, w = 0, h = 0;
+    bool maximized = false;
+    bool valid = false;
+};
+
+static surfamiMainWindowSettings g_iniMainWindow;    // as read from imgui.ini
+static WINDOWPLACEMENT g_lastPlacement = { sizeof(WINDOWPLACEMENT) };
+static bool g_lastPlacementValid = false;
+
+// remembers the main window placement; called when the window is being destroyed (imgui.ini is written after that)
+void captureMainWindowPlacement()
+{
+    if (g_isFullscreen)
+    {
+        // the placement to restore is the one before going fullscreen
+        g_lastPlacement = g_prevPlacement;
+        g_lastPlacementValid = true;
+    }
+    else if (g_hWnd && ::GetWindowPlacement(g_hWnd, &g_lastPlacement))
+    {
+        g_lastPlacementValid = true;
+    }
+}
+
+// imgui.ini handler for the windows visibility and the main window placement
+void registerWindowsSettingsHandler()
+{
+    ImGuiSettingsHandler handler;
+    handler.TypeName = "surFami";
+    handler.TypeHash = ImHashStr("surFami");
+    handler.ReadOpenFn = [](ImGuiContext*, ImGuiSettingsHandler*, const char* name) -> void*
+    {
+        if (strcmp(name, "Windows") == 0) return (void*)g_windows;
+        if (strcmp(name, "MainWindow") == 0) return (void*)&g_iniMainWindow;
+        return nullptr;
+    };
+    handler.ReadLineFn = [](ImGuiContext*, ImGuiSettingsHandler*, void* entry, const char* line)
+    {
+        if (entry == (void*)g_windows)
+        {
+            for (auto& w : g_windows)
+            {
+                const size_t keyLen = strlen(w.iniKey);
+                if ((strncmp(line, w.iniKey, keyLen) == 0) && (line[keyLen] == '='))
+                {
+                    w.visible = atoi(line + keyLen + 1) != 0;
+                }
+            }
+        }
+        else if (entry == (void*)&g_iniMainWindow)
+        {
+            int v = 0;
+            if (sscanf_s(line, "X=%d", &v) == 1) g_iniMainWindow.x = v;
+            else if (sscanf_s(line, "Y=%d", &v) == 1) g_iniMainWindow.y = v;
+            else if (sscanf_s(line, "W=%d", &v) == 1) g_iniMainWindow.w = v;
+            else if (sscanf_s(line, "H=%d", &v) == 1) g_iniMainWindow.h = v;
+            else if (sscanf_s(line, "Maximized=%d", &v) == 1) g_iniMainWindow.maximized = (v != 0);
+            g_iniMainWindow.valid = (g_iniMainWindow.w > 0) && (g_iniMainWindow.h > 0);
+        }
+    };
+    handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* buf)
+    {
+        buf->appendf("[%s][Windows]\n", h->TypeName);
+        for (auto& w : g_windows)
+        {
+            buf->appendf("%s=%d\n", w.iniKey, w.visible ? 1 : 0);
+        }
+        buf->append("\n");
+
+        // while running (periodic saves) the window is alive; at exit the placement was captured in WM_DESTROY
+        if (::IsWindow(g_hWnd)) captureMainWindowPlacement();
+        if (g_lastPlacementValid)
+        {
+            const RECT& r = g_lastPlacement.rcNormalPosition;
+            const bool maximized = (g_lastPlacement.showCmd == SW_SHOWMAXIMIZED) || ((g_lastPlacement.showCmd == SW_SHOWMINIMIZED) && (g_lastPlacement.flags & WPF_RESTORETOMAXIMIZED));
+            buf->appendf("[%s][MainWindow]\nX=%d\nY=%d\nW=%d\nH=%d\nMaximized=%d\n\n", h->TypeName,
+                (int)r.left, (int)r.top, (int)(r.right - r.left), (int)(r.bottom - r.top), maximized ? 1 : 0);
+        }
+    };
+    ImGui::AddSettingsHandler(&handler);
+}
+
+// shows the main window with the placement saved in imgui.ini (if it's still on a connected monitor), or centered as default
+void showMainWindow(HWND hwnd)
+{
+    if (g_iniMainWindow.valid)
+    {
+        RECT r = { g_iniMainWindow.x, g_iniMainWindow.y, g_iniMainWindow.x + g_iniMainWindow.w, g_iniMainWindow.y + g_iniMainWindow.h };
+        if (::MonitorFromRect(&r, MONITOR_DEFAULTTONULL) != nullptr)
+        {
+            WINDOWPLACEMENT wp = { sizeof(WINDOWPLACEMENT) };
+            wp.rcNormalPosition = r;
+            wp.showCmd = g_iniMainWindow.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+            ::SetWindowPlacement(hwnd, &wp);
+            return;
+        }
+    }
+    ::ShowWindow(hwnd, SW_SHOWDEFAULT);
+}
+
+// asks ImGui to save imgui.ini when a window has been shown or hidden (from the menu or with its close button)
+void checkWindowsVisibilityChanged()
+{
+    static int lastMask = -1;
+    int mask = 0;
+    for (int i = 0;i < WND_COUNT;i++)
+    {
+        if (g_windows[i].visible) mask |= 1 << i;
+    }
+    if ((lastMask != -1) && (mask != lastMask))
+    {
+        ImGui::MarkIniSettingsDirty();
+    }
+    lastMask = mask;
+}
 
 // Forward declarations of helper functions
 bool CreateDeviceWGL(HWND hWnd, WGL_WindowData* data);
@@ -120,6 +265,7 @@ LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             return 0;
         break;
     case WM_DESTROY:
+        captureMainWindowPlacement(); // imgui.ini is saved after the window is gone
         ::PostQuitMessage(0);
         return 0;
     }
@@ -226,7 +372,7 @@ void renderToTexture(GLuint image_texture,int image_width,int image_height,unsig
 
 void displayRomLoadingLogWindow(std::vector<std::string>& romLoadingLog)
 {
-    ImGui::Begin("ROM loading log window");
+    ImGui::Begin("ROM loading log window", &g_windows[WND_ROM_LOG].visible);
 
     for (auto& log : romLoadingLog)
     {
@@ -238,7 +384,7 @@ void displayRomLoadingLogWindow(std::vector<std::string>& romLoadingLog)
 
 void displayRegistersWindow(cpu5a22& theCPU,ppu& thePPU,unsigned long int totCPUCycles)
 {
-    ImGui::Begin("Registers window");
+    ImGui::Begin("Registers window", &g_windows[WND_REGISTERS].visible);
     std::vector<std::string> regInfo = theCPU.getRegistersInfo();
     std::vector<std::string> m7regInfo = thePPU.getM7Matrix();
 
@@ -260,7 +406,7 @@ void displayRegistersWindow(cpu5a22& theCPU,ppu& thePPU,unsigned long int totCPU
 
 void displaySPCRegistersWindow(apu& theAPU)
 {
-    ImGui::Begin("SPC700 Registers window");
+    ImGui::Begin("SPC700 Registers window", &g_windows[WND_SPC_REGISTERS].visible);
     std::vector<std::string> regInfo = theAPU.getRegisters();
 
     for (auto& line : regInfo)
@@ -278,7 +424,7 @@ void displaySPCDebugWindow(ppu& thePPU, mmu& theMMU, cpu5a22& pCPU, apu& pAPU, d
     unsigned short int realPC = pAPU.getPC();
     std::vector<std::string> disasmed = pDbgr.disasmOpcodes(realPC,15,&pAPU);
 
-    ImGui::Begin("SPC700 Debuggah");
+    ImGui::Begin("SPC700 Debuggah", &g_windows[WND_SPC_DEBUGGER].visible);
 
     //if (emustatus == 0)
     {
@@ -340,7 +486,7 @@ void displayDebugWindow(cpu5a22& theCPU, debugger5a22& theDebugger5a22, mmu& the
     unsigned int realPC = (theCPU.getPB() << 16) | theCPU.getPC();
     std::vector<disasmInfoRec> disasmed = theDebugger5a22.debugCode(realPC, 20, &theCPU, &theMMU);
 
-    ImGui::Begin("5A22/65C816 Debuggah");
+    ImGui::Begin("5A22/65C816 Debuggah", &g_windows[WND_CPU_DEBUGGER].visible);
 
     if (ImGui::IsWindowFocused())
     {
@@ -512,7 +658,7 @@ void displayDebugWindow(cpu5a22& theCPU, debugger5a22& theDebugger5a22, mmu& the
 
 void displayLogWindow()
 {
-    ImGui::Begin("Log window");
+    ImGui::Begin("Log window", &g_windows[WND_LOG].visible);
 
     const int nmsgToDisplay = 9;
 
@@ -537,7 +683,7 @@ void displayLogWindow()
 
 void displayPaletteWindow(ppu& thePPU)
 {
-    ImGui::Begin("Palette Window");
+    ImGui::Begin("Palette Window", &g_windows[WND_PALETTE].visible);
 
     unsigned char palArr[512];
     thePPU.getPalette(palArr);
@@ -678,7 +824,7 @@ void displaySNESScreenWindow(GLuint renderTextureHires, int image_width, int ima
 
 void displayMemoryWindow(mmu& theMMU,ppu& thePPU,int& baseAddress)
 {
-    ImGui::Begin("Memory viewer");
+    ImGui::Begin("Memory viewer", &g_windows[WND_MEMORY].visible);
 
     int hSteps = 16;
     int rows = 40;
@@ -822,23 +968,110 @@ void displayMemoryWindow(mmu& theMMU,ppu& thePPU,int& baseAddress)
     ImGui::End();
 }
 
-void displayAppoWindow(cpu5a22& theCPU,ppu& thePPU, mmu& ourMMU, debugger5a22& theDebugger5a22, debuggerSPC700& theDebuggerSPC, ImGui::FileBrowser& fileDialog, std::vector<std::string>& romLoadingLog,int& emustatus,bool& isInitialOpening,bool& isMusicOn)
+void runCpuTests(debugger5a22& theDebugger5a22)
 {
-    ImGui::Begin("Appo and tests window");
-    ImGui::Text("surFami emu: Super Nintendo lives");
-
-    std::string bgModeString = "BG Screen Mode:";
-    bgModeString += std::to_string(thePPU.getCurrentBGMode());
-
-    float fps=ImGui::GetIO().Framerate;
-    bgModeString += " --- fps: "+std::to_string(fps);
-
-    ImGui::SameLine();
-    ImGui::Text(bgModeString.c_str());
-
     std::vector<debugInfoRec>* pOpcodeList = theDebugger5a22.getOpcodesList();
-    std::vector<dbgSPC700info>* pSPCOpcodeList = theDebuggerSPC.getOpcodesList();
+    for (auto& testCase : *pOpcodeList)
+    {
+        if (testCase.validatedTomHarte == false)
+        {
+            testMMU testMMU;
+            cpu5a22 testCPU(&testMMU, true);
+            cpu65816tester cpuTester(testMMU, testCPU);
 
+            std::stringstream strr;
+            strr << std::hex << std::setw(2) << std::setfill('0') << (int)testCase.opcode;
+            std::string curOpcode = strr.str();
+
+            cpuTester.loadTest("D:\\prova\\snes\\ProcessorTests-main\\65816\\v1\\" + curOpcode + ".n.json");
+            if (cpuTester.executeTest() != 0) return;
+        }
+    }
+}
+
+void runSpcTests(debuggerSPC700& theDebuggerSPC)
+{
+    std::vector<dbgSPC700info>* pSPCOpcodeList = theDebuggerSPC.getOpcodesList();
+    for (auto& testCase : *pSPCOpcodeList)
+    {
+        if (testCase.isValidatedTomHarte == false)
+        {
+            testMMU tstMMU;
+            apu testAPU;
+            spc700tester cpuTester(tstMMU, testAPU);
+
+            std::stringstream strr;
+            strr << std::hex << std::setw(2) << std::setfill('0') << (int)testCase.opcode;
+            std::string curOpcode = strr.str();
+
+            cpuTester.loadTest("D:\\prova\\snes\\ProcessorTests-main\\spc700\\v1\\" + curOpcode + ".json");
+            if (cpuTester.executeTest() != 0) return;
+        }
+    }
+}
+
+// TV static, shown in the SNES TV Output window when no ROM is loaded.
+// framebuffer is the RGBA hires buffer (2x the SNES resolution): the noise is drawn in 2x2 blocks, at SNES resolution
+void renderTvNoise(unsigned char* framebuffer, int width, int height)
+{
+    static unsigned int seed = 0x9e3779b9;
+
+    for (int y = 0;y < height;y += 2)
+    {
+        // xorshift32
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+        // each line slightly brighter or darker, like an analog signal
+        const int lineBias = (int)(seed % 48) - 24;
+
+        for (int x = 0;x < width;x += 2)
+        {
+            seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+            int v = (int)(seed >> 24) + lineBias;
+            if (v < 0) v = 0;
+            if (v > 255) v = 255;
+
+            for (int dy = 0;dy < 2;dy++)
+            {
+                unsigned char* p = &framebuffer[(((y + dy) * width) + x) * 4];
+                for (int dx = 0;dx < 2;dx++)
+                {
+                    p[0] = (unsigned char)v; p[1] = (unsigned char)v; p[2] = (unsigned char)v; p[3] = 0xff;
+                    p += 4;
+                }
+            }
+        }
+    }
+}
+
+// clears the screen buffers (e.g. removes the TV static when a ROM is loaded: the PPU doesn't redraw the last scanline)
+void clearScreen(ppu& thePPU)
+{
+    const size_t w = thePPU.getPPUResolutionX(), h = thePPU.getPPUResolutionY();
+    memset(thePPU.getPPUFramebuffer(), 0, w * h * 4);
+    memset(thePPU.getHiresFramebuffer(), 0, (w * 2) * (h * 2) * 4);
+}
+
+void saveScreenshot(ppu& thePPU)
+{
+    bmp::Bitmap image(thePPU.getPPUResolutionX() * 2, thePPU.getPPUResolutionY() * 2);
+    unsigned char* pfb = thePPU.getHiresFramebuffer();
+
+    for (bmp::Pixel& pixel : image)
+    {
+        bmp::Pixel color{};
+        color.r = *pfb; pfb++;
+        color.g = *pfb; pfb++;
+        color.b = *pfb; pfb++;
+        pfb++;
+        pixel = color;
+    }
+
+    image.save("screenshotHires.bmp");
+}
+
+// ROM file dialog: setup, opening at startup, loading the selected ROM
+void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, ImGui::FileBrowser& fileDialog, std::vector<std::string>& romLoadingLog, int& emustatus, bool& isInitialOpening)
+{
     static bool fileDialogInited = false;
     if (!fileDialogInited)
     {
@@ -868,15 +1101,6 @@ void displayAppoWindow(cpu5a22& theCPU,ppu& thePPU, mmu& ourMMU, debugger5a22& t
         isInitialOpening = false;
     }
 
-    int pushedColors = 1;
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(ImColor(0.6f,0.1f,0.1f)));
-    if (ImGui::Button("Load rom!"))
-    {
-        fileDialog.Open();
-    }
-    ImGui::SameLine();
-    ImGui::PopStyleColor(pushedColors);
-
     fileDialog.Display();
 
     if (fileDialog.HasSelected())
@@ -899,117 +1123,109 @@ void displayAppoWindow(cpu5a22& theCPU,ppu& thePPU, mmu& ourMMU, debugger5a22& t
         }
 
         emustatus = 1;
+        clearScreen(thePPU);
 
         fileDialog.ClearSelected();
     }
+}
 
-    if (ImGui::Button("Start 65816 test"))
+void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC700& theDebuggerSPC, ImGui::FileBrowser& fileDialog, bool& isMusicOn)
+{
+    bool openAbout = false;
+
+    if (ImGui::BeginMainMenuBar())
     {
-        for (auto& testCase : *pOpcodeList)
+        if (ImGui::BeginMenu("File"))
         {
-            if (testCase.validatedTomHarte == false)
-            //if (testCase.opcode>=0x61)
+            if (ImGui::MenuItem("Load rom!")) fileDialog.Open();
+            ImGui::Separator();
+            if (ImGui::MenuItem("Start 65816 test")) runCpuTests(theDebugger5a22);
+            if (ImGui::MenuItem("Start SPC700 test")) runSpcTests(theDebuggerSPC);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Save Image")) saveScreenshot(thePPU);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Exit")) ::PostMessage(g_hWnd, WM_CLOSE, 0, 0);
+            ImGui::EndMenu();
+        }
+
+        if (ImGui::BeginMenu("Settings"))
+        {
+            ImGui::MenuItem("Music", nullptr, &isMusicOn);
+
+            bool vsync = g_vsync;
+            if (ImGui::MenuItem("VSync", nullptr, &vsync)) setVSync(vsync);
+
+            ImGui::MenuItem("No throttle", "hold \\", &g_noThrottleChecked);
+
+            ImGui::Separator();
+            if (ImGui::MenuItem("Fullscreen", "F11")) setFullscreen(true);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("F11 toggles fullscreen, Esc exits\nF9 shows/hides the fps counter");
+            ImGui::EndMenu();
+        }
+
+        if (ImGui::BeginMenu("Window"))
+        {
+            for (auto& w : g_windows)
             {
-                testMMU testMMU;
-                cpu5a22 testCPU(&testMMU, true);
-                cpu65816tester cpuTester(testMMU, testCPU);
-
-                std::stringstream strr;
-                strr << std::hex << std::setw(2) << std::setfill('0') << (int)testCase.opcode;
-                std::string curOpcode = strr.str();
-
-                cpuTester.loadTest("D:\\prova\\snes\\ProcessorTests-main\\65816\\v1\\" + curOpcode + ".n.json");
-                int retVal = cpuTester.executeTest();
-
-                if (retVal != 0)
-                {
-                    ImGui::End();
-                    return;
-                }
+                ImGui::MenuItem(w.menuName, nullptr, &w.visible);
             }
+            ImGui::EndMenu();
         }
-    }
 
-    ImGui::SameLine();
-    if (ImGui::Button("Start SPC700 test"))
-    {
-        for (auto& testCase : *pSPCOpcodeList)
+        if (ImGui::BeginMenu("About"))
         {
-            if (testCase.isValidatedTomHarte==false)
-            {
-                testMMU tstMMU;
-                apu testAPU;
-                spc700tester cpuTester(tstMMU, testAPU);
-
-                std::stringstream strr;
-                strr << std::hex << std::setw(2) << std::setfill('0') << (int)testCase.opcode;
-                std::string curOpcode = strr.str();
-
-                cpuTester.loadTest("D:\\prova\\snes\\ProcessorTests-main\\spc700\\v1\\" + curOpcode + ".json");
-                int retVal = cpuTester.executeTest();
-
-                if (retVal != 0)
-                {
-                    ImGui::End();
-                    return;
-                }
-            }
+            if (ImGui::MenuItem("About surFami...")) openAbout = true;
+            ImGui::EndMenu();
         }
+
+        ImGui::EndMainMenuBar();
     }
 
-    ImGui::SameLine();
-    if (ImGui::Button("Save Image"))
+    if (openAbout) ImGui::OpenPopup("About surFami");
+    if (ImGui::BeginPopupModal("About surFami", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
-        bmp::Bitmap image(thePPU.getPPUResolutionX()*2,thePPU.getPPUResolutionY()*2);
-        unsigned char* pfb = thePPU.getHiresFramebuffer();
+        ImGui::Text("surFami emu: Super Nintendo lives");
+        ImGui::Text("SNES emulator - friol 2k23+");
+        ImGui::Separator();
+        ImGui::Text("Dear ImGui %s", IMGUI_VERSION);
+        if (ImGui::Button("Ok", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
 
-        for (bmp::Pixel& pixel : image) 
+void displayStatusBar()
+{
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
+
+    // opaque background, so the windows below don't show through
+    ImVec4 barColor = ImGui::GetStyle().Colors[ImGuiCol_MenuBarBg];
+    barColor.w = 1.0f;
+    ImGui::PushStyleColor(ImGuiCol_MenuBarBg, barColor);
+
+    if (ImGui::BeginViewportSideBar("##StatusBar", ImGui::GetMainViewport(), ImGuiDir_Down, ImGui::GetFrameHeight(), flags))
+    {
+        // keep the status bar above the other windows (but below popups like the file dialog)
+        if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
         {
-            bmp::Pixel color{};
-            color.r = *pfb; pfb++;
-            color.g = *pfb; pfb++;
-            color.b = *pfb; pfb++;
-            pfb++;
-            pixel = color;
+            ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
         }
 
-        image.save("screenshotHires.bmp");
-    }
+        if (ImGui::BeginMenuBar())
+        {
+            ImGui::Text("surFami emu: Super Nintendo lives");
 
-    ImGui::SameLine();
+            // fps right-aligned
+            char fpsText[32];
+            sprintf_s(fpsText, "%.1f fps", ImGui::GetIO().Framerate);
+            const float textWidth = ImGui::CalcTextSize(fpsText).x;
+            ImGui::SameLine(ImGui::GetWindowWidth() - textWidth - ImGui::GetStyle().WindowPadding.x * 2.0f);
+            ImGui::Text("%s", fpsText);
 
-    if (ImGui::Checkbox("Music", &isMusicOn))
-    {
+            ImGui::EndMenuBar();
+        }
     }
-
-    ImGui::SameLine();
-    bool vsync = g_vsync;
-    if (ImGui::Checkbox("VSync", &vsync))
-    {
-        setVSync(vsync);
-    }
-
-    ImGui::SameLine();
-    ImGui::Checkbox("No throttle", &g_noThrottleChecked);
-    if (ImGui::IsItemHovered())
-    {
-        ImGui::SetTooltip("Run as fast as possible.\nHold \\ to run unthrottled temporarily");
-    }
-
-    ImGui::SameLine();
-    if (ImGui::Button("Fullscreen"))
-    {
-        setFullscreen(true);
-    }
-    if (ImGui::IsItemHovered())
-    {
-        ImGui::SetTooltip("F11 toggles fullscreen, Esc exits\nF9 shows/hides the fps counter");
-    }
-    
-    //std::string reg4200 = "Reg 0x4200: " + std::to_string(ourMMU.get4200());
-    //ImGui::Text(reg4200.c_str());
-
     ImGui::End();
+    ImGui::PopStyleColor();
 }
 
 //
@@ -1053,14 +1269,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
     SendMessage(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIcon);
     SendMessage(hwnd, WM_SETICON, ICON_BIG, (LPARAM)hIcon);
 
-    // Show the window
-    ::ShowWindow(hwnd, SW_SHOWDEFAULT);
-    ::UpdateWindow(hwnd);
-
     // Setup Dear ImGui context
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
+    registerWindowsSettingsHandler();
     ImGuiIO& io = ImGui::GetIO(); (void)io;
+
+    // imgui.ini is loaded now (instead of at the first NewFrame) to show the window directly with the saved size and position
+    if (io.IniFilename) ImGui::LoadIniSettingsFromDisk(io.IniFilename);
+
+    // Show the window
+    showMainWindow(hwnd);
+    ::UpdateWindow(hwnd);
+
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     //ImGui::StyleColorsDark();
     ImGui::StyleColorsClassic();
@@ -1316,18 +1537,27 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
 
         if (!g_isFullscreen)
         {
-            displayAppoWindow(theCPU, thePPU, theMMU, theDebugger5a22, theDebuggerSPC700, fileDialog, romLoadingLog, emustatus, isInitialOpening, isMusicOn);
-            displayRomLoadingLogWindow(romLoadingLog);
-            displayDebugWindow(theCPU, theDebugger5a22, theMMU, isDebugWindowFocused, rush, rushToAddress, jumpToAppoBuf, totCPUCycles, emustatus, thePPU);
-            displaySPCDebugWindow(thePPU, theMMU, theCPU, theAPU, theDebuggerSPC700, rushSPC, rushToSPCAddress, emustatus, theAudioSys);
-            displayRegistersWindow(theCPU, thePPU, totCPUCycles);
-            displaySPCRegistersWindow(theAPU);
-            displayPaletteWindow(thePPU);
-            displayLogWindow();
+            displayMainMenuBar(thePPU, theDebugger5a22, theDebuggerSPC700, fileDialog, isMusicOn);
+            displayStatusBar();
+            handleRomLoading(theCPU, theMMU, thePPU, fileDialog, romLoadingLog, emustatus, isInitialOpening);
+            if (g_windows[WND_ROM_LOG].visible) displayRomLoadingLogWindow(romLoadingLog);
+            if (g_windows[WND_CPU_DEBUGGER].visible) displayDebugWindow(theCPU, theDebugger5a22, theMMU, isDebugWindowFocused, rush, rushToAddress, jumpToAppoBuf, totCPUCycles, emustatus, thePPU);
+            else isDebugWindowFocused = false;
+            if (g_windows[WND_SPC_DEBUGGER].visible) displaySPCDebugWindow(thePPU, theMMU, theCPU, theAPU, theDebuggerSPC700, rushSPC, rushToSPCAddress, emustatus, theAudioSys);
+            if (g_windows[WND_REGISTERS].visible) displayRegistersWindow(theCPU, thePPU, totCPUCycles);
+            if (g_windows[WND_SPC_REGISTERS].visible) displaySPCRegistersWindow(theAPU);
+            if (g_windows[WND_PALETTE].visible) displayPaletteWindow(thePPU);
+            if (g_windows[WND_LOG].visible) displayLogWindow();
             //displayVRAMViewerWindow(vramRenderTexture, thePPU.getVRAMViewerXsize(), thePPU.getVRAMViewerYsize(), thePPU.getVRAMViewerBitmap(),thePPU);
         }
+        if (emustatus == -1)
+        {
+            // no ROM loaded yet: TV static
+            renderTvNoise(thePPU.getHiresFramebuffer(), thePPU.getPPUResolutionX() * 2, thePPU.getPPUResolutionY() * 2);
+        }
         displaySNESScreenWindow(screenRenderTextureHires,thePPU.getPPUResolutionX(), thePPU.getPPUResolutionY(), isTVWindowFocused,thePPU);
-        if (!g_isFullscreen) displayMemoryWindow(theMMU,thePPU,baseMemoryAddress);
+        if (!g_isFullscreen && g_windows[WND_MEMORY].visible) displayMemoryWindow(theMMU,thePPU,baseMemoryAddress);
+        checkWindowsVisibilityChanged();
 
         theAudioSys.setAudioOutput(isMusicOn);
 

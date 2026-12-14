@@ -199,6 +199,10 @@ namespace ImGui
         bool inArchive_ = false;
         std::filesystem::path archivePath_;
 
+        // search box (surFami): shows only the entries whose name contains the text (case insensitive)
+        std::array<char, 256> searchBuf_ = {};
+        bool MatchesSearch(const FileRecord &rsc) const;
+
 #ifdef _WIN32
         uint32_t drives_;
 #endif
@@ -270,6 +274,7 @@ inline ImGui::FileBrowser &ImGui::FileBrowser::operator=(
     archiveLister_     = copyFrom.archiveLister_;
     inArchive_         = copyFrom.inArchive_;
     archivePath_       = copyFrom.archivePath_;
+    searchBuf_         = copyFrom.searchBuf_;
 
     *inputNameBuf_ = *copyFrom.inputNameBuf_;
 
@@ -539,6 +544,19 @@ inline void ImGui::FileBrowser::Display()
         }
     }
 
+    // search box: filters the list while typing; focused when the browser is opened
+
+    {
+        if(IsWindowAppearing())
+        {
+            SetKeyboardFocusHere();
+        }
+        PushItemWidth(-1);
+        InputTextWithHint("##search", "search...", searchBuf_.data(), searchBuf_.size());
+        focusOnInputText |= IsItemFocused();
+        PopItemWidth();
+    }
+
     // browse files in a child window
 
     float reserveHeight = GetFrameHeightWithSpacing();
@@ -566,6 +584,10 @@ inline void ImGui::FileBrowser::Display()
                 continue;
             }
             if(!rsc.isDir && !inArchive_ && !IsExtensionMatched(rsc.extension))
+            {
+                continue;
+            }
+            if(!MatchesSearch(rsc))
             {
                 continue;
             }
@@ -879,6 +901,7 @@ inline bool ImGui::FileBrowser::EnterArchive(const std::filesystem::path &archiv
 
     inArchive_ = true;
     archivePath_ = archive;
+    searchBuf_[0] = '\0';
     UpdateFileRecords();
     selectedFilenames_.clear();
     (*inputNameBuf_)[0] = '\0';
@@ -888,6 +911,7 @@ inline bool ImGui::FileBrowser::EnterArchive(const std::filesystem::path &archiv
 inline void ImGui::FileBrowser::LeaveArchive()
 {
     inArchive_ = false;
+    searchBuf_[0] = '\0';
     UpdateFileRecords();
     selectedFilenames_.clear();
     (*inputNameBuf_)[0] = '\0';
@@ -1071,9 +1095,21 @@ inline void ImGui::FileBrowser::UpdateFileRecords()
     ClearRangeSelectionState();
 }
 
+inline bool ImGui::FileBrowser::MatchesSearch(const FileRecord &rsc) const
+{
+    if(searchBuf_[0] == '\0' || rsc.name == "..")
+    {
+        return true;
+    }
+    const std::string name = ToLower(u8StrToStr(rsc.name.u8string()));
+    const std::string search = ToLower(std::string(searchBuf_.data()));
+    return name.find(search) != std::string::npos;
+}
+
 inline void ImGui::FileBrowser::SetPwdUncatched(const std::filesystem::path &pwd)
 {
     inArchive_ = false;
+    searchBuf_[0] = '\0';
     pwd_ = absolute(pwd);
     UpdateFileRecords();
     selectedFilenames_.clear();
