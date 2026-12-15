@@ -56,6 +56,73 @@ ppu::ppu()
 	}
 }
 
+void ppu::serialize(stateSerializer& s)
+{
+	// memories
+	s.io(vram);
+	s.io(cgram);
+	s.io(palarrLookup);
+	s.io(cgramIdx);
+	s.io(OAM);
+	s.io(OAMAddr);
+	s.io(OAMAddrSave);
+	s.io(OAM_Lsb);
+	s.io(oamPriRot);
+
+	s.io(vmainVRAMAddrIncrMode);
+	s.io(vramAddressLower);
+	s.io(vramAddressUpper);
+	s.io(vramReadLatch);
+
+	// registers
+	s.io(bgMode);
+	s.io(bgTileBaseAddress);
+	s.io(mainScreenDesignation);
+	s.io(subScreenDesignation);
+	s.io(iniDisp);
+	s.io(obSel);
+	s.io(screenDisabled);
+	s.io(cgwSel);
+	s.io(cgaddsub);
+	s.io(setini);
+	s.io(mosaicReg);
+	s.io(coldataColor);
+
+	s.io(bgTileMapBaseAddress);
+	s.io(bgScrollX);
+	s.io(bgScrollY);
+	s.io(BGSCROLL_L1);
+	s.io(BGSCROLL_L2);
+
+	s.io(m7matrix);
+	s.io(m7prev);
+	s.io(m7largeField);
+	s.io(m7charFill);
+	s.io(m7xFlip);
+	s.io(m7yFlip);
+	s.io(m7extBg);
+	s.io(m7startX);
+	s.io(m7startY);
+
+	s.io(windowxpos);
+	s.io(windowTMW);
+	s.io(windowTSW);
+	s.io(w12sel);
+	s.io(w34sel);
+	s.io(wobjsel);
+	s.io(wbglog);
+	s.io(wobjlog);
+
+	// timing and latches
+	s.io(scanline);
+	s.io(internalCyclesCounter);
+	s.io(hdmaStartedForThisLine);
+	s.io(opvctFlipFlop);
+	s.io(openBus);
+	s.io(m_ppu2_open_bus);
+	s.io(m_stat78);
+}
+
 void ppu::writeM7HOFS(unsigned char val)
 {
 	m7matrix[6] = ((val << 8) | m7prev) & 0x1fff;

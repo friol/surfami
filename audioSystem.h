@@ -42,6 +42,7 @@ public:
 	void setFastForward(bool v) { fastForward = v; }
 	void feedAudiobuf(float l, float r);
 	unsigned int getQueuedFrames();
+	void flush();
 	~audioSystem();
 };
 

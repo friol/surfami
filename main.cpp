@@ -43,6 +43,7 @@
 #include "testMMU.h"
 #include "debuggerSPC700.h"
 #include "spc700tester.h"
+#include "saveState.h"
 
 struct WGL_WindowData { HDC hDC; };
 
@@ -61,6 +62,19 @@ static bool             g_vsync = true;
 static bool             g_showFullscreenFps = false;
 static bool             g_noThrottle = false;
 static bool             g_noThrottleChecked = false; // UI checkbox; the "\" key enables no throttling only while held
+
+// save states: requests from the menu/keys are served between emulated frames
+static const int        g_numStateSlots = 4;
+static std::string      g_romBaseName;              // rom file name without path and extension, names the state files
+static int              g_saveStateSlot = -1;
+static int              g_loadStateSlot = -1;
+static std::string      g_statusMsg;                // shown for a few seconds in the status bar
+static std::chrono::steady_clock::time_point g_statusMsgTime;
+
+static bool isStatusMsgVisible()
+{
+    return !g_statusMsg.empty() && (std::chrono::steady_clock::now() - g_statusMsgTime < std::chrono::seconds(3));
+}
 
 // debug windows that can be shown/hidden from the Window menu; visibility is saved in imgui.ini ([surFami][Windows] section)
 enum surfamiWindow
@@ -782,6 +796,20 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
         drawList->AddText(font, fontSize, pos, IM_COL32(255, 255, 0, 255), fpsText);
     }
 
+    // save state messages, bottom center
+    if (isStatusMsgVisible())
+    {
+        const char* text = g_statusMsg.c_str();
+        ImFont* font = ImGui::GetFont();
+        const float fontSize = (std::max)(ImGui::GetFontSize() * 1.5f, viewport->Size.y / 30.0f);
+        const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+        const float margin = fontSize * 0.5f;
+        const ImVec2 pos(viewport->Pos.x + (viewport->Size.x - textSize.x) * 0.5f, viewport->Pos.y + viewport->Size.y - textSize.y - margin);
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        drawList->AddRectFilled(ImVec2(pos.x - margin * 0.5f, pos.y - margin * 0.25f), ImVec2(pos.x + textSize.x + margin * 0.5f, pos.y + textSize.y + margin * 0.25f), IM_COL32(0, 0, 0, 140), 4.0f);
+        drawList->AddText(font, fontSize, pos, IM_COL32(255, 255, 255, 255), text);
+    }
+
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(3);
@@ -1120,6 +1148,8 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, ImGui::FileBrow
 
             theCPU.reset();
             ourMMU.setCPU(theCPU);
+
+            g_romBaseName = std::filesystem::path(romName).stem().string();
         }
 
         emustatus = 1;
@@ -1138,6 +1168,26 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
         if (ImGui::BeginMenu("File"))
         {
             if (ImGui::MenuItem("Load rom!")) fileDialog.Open();
+            ImGui::Separator();
+            const bool romLoaded = !g_romBaseName.empty();
+            if (ImGui::BeginMenu("Save state", romLoaded))
+            {
+                for (int slot = 1;slot <= g_numStateSlots;slot++)
+                {
+                    std::string shortcut = "Shift+F" + std::to_string(slot);
+                    if (ImGui::MenuItem(("Slot " + std::to_string(slot)).c_str(), shortcut.c_str())) g_saveStateSlot = slot;
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("Load state", romLoaded))
+            {
+                for (int slot = 1;slot <= g_numStateSlots;slot++)
+                {
+                    std::string shortcut = "F" + std::to_string(slot);
+                    if (ImGui::MenuItem(("Slot " + std::to_string(slot)).c_str(), shortcut.c_str())) g_loadStateSlot = slot;
+                }
+                ImGui::EndMenu();
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Start 65816 test")) runCpuTests(theDebugger5a22);
             if (ImGui::MenuItem("Start SPC700 test")) runSpcTests(theDebuggerSPC);
@@ -1184,8 +1234,7 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
     if (openAbout) ImGui::OpenPopup("About surFami");
     if (ImGui::BeginPopupModal("About surFami", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
-        ImGui::Text("surFami emu: Super Nintendo lives");
-        ImGui::Text("SNES emulator - friol 2k23+");
+        ImGui::Text("surFami - SNES emulator - v1.0 - friol 2k23+");
         ImGui::Separator();
         ImGui::Text("Dear ImGui %s", IMGUI_VERSION);
         if (ImGui::Button("Ok", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
@@ -1212,7 +1261,14 @@ void displayStatusBar()
 
         if (ImGui::BeginMenuBar())
         {
-            ImGui::Text("surFami emu: Super Nintendo lives");
+            if (isStatusMsgVisible())
+            {
+                ImGui::Text("%s", g_statusMsg.c_str());
+            }
+            else
+            {
+                ImGui::Text("surFami emu: Super Nintendo lives");
+            }
 
             // fps right-aligned
             char fpsText[32];
@@ -1226,6 +1282,45 @@ void displayStatusBar()
     }
     ImGui::End();
     ImGui::PopStyleColor();
+}
+
+void setStatusMsg(const std::string& msg)
+{
+    g_statusMsg = msg;
+    g_statusMsgTime = std::chrono::steady_clock::now();
+    glbTheLogger.logMsg(msg);
+}
+
+// save/load requested states; called between emulated frames, never in the middle of one
+void handleStateRequests(cpu5a22& theCPU, mmu& theMMU, ppu& thePPU, apu& theAPU, audioSystem& theAudioSys, unsigned long int& totCPUCycles)
+{
+    if (g_romBaseName.empty())
+    {
+        g_saveStateSlot = g_loadStateSlot = -1;
+        return;
+    }
+
+    if (g_saveStateSlot != -1)
+    {
+        std::string fileName = "states\\" + g_romBaseName + ".ss" + std::to_string(g_saveStateSlot);
+        std::string errorMsg;
+        if (saveStateToFile(fileName, theCPU, theMMU, thePPU, theAPU, totCPUCycles, errorMsg)) setStatusMsg("State saved to slot " + std::to_string(g_saveStateSlot));
+        else setStatusMsg("Save state failed: " + errorMsg);
+        g_saveStateSlot = -1;
+    }
+
+    if (g_loadStateSlot != -1)
+    {
+        std::string fileName = "states\\" + g_romBaseName + ".ss" + std::to_string(g_loadStateSlot);
+        std::string errorMsg;
+        if (loadStateFromFile(fileName, theCPU, theMMU, thePPU, theAPU, totCPUCycles, errorMsg))
+        {
+            theAudioSys.flush();
+            setStatusMsg("State loaded from slot " + std::to_string(g_loadStateSlot));
+        }
+        else setStatusMsg("Load state failed: " + errorMsg);
+        g_loadStateSlot = -1;
+    }
 }
 
 //
@@ -1525,6 +1620,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             g_showFullscreenFps = !g_showFullscreenFps;
         }
 
+        // F1-F4 load a state, Shift+F1-F4 save it
+        for (int slot = 1;slot <= g_numStateSlots;slot++)
+        {
+            if (ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_F1 + slot - 1), false))
+            {
+                if (ImGui::GetIO().KeyShift) g_saveStateSlot = slot;
+                else g_loadStateSlot = slot;
+            }
+        }
+
         // no throttling while "\" (top left key on italian keyboards) is held, or while the checkbox is set;
         // the key is ignored while typing in a text field
         const bool noThrottleKeyHeld = ImGui::IsKeyDown(ImGuiKey_Backslash) && !ImGui::GetIO().WantTextInput;
@@ -1645,6 +1750,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
                 }
             }
         }
+
+        if (emustatus != -1) handleStateRequests(theCPU, theMMU, thePPU, theAPU, theAudioSys, totCPUCycles);
 
         // rush there if needed
         while (rush)

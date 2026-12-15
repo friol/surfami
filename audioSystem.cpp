@@ -97,6 +97,13 @@ unsigned int audioSystem::getQueuedFrames()
 	return (unsigned int)(audioQueue.size() / 2);
 }
 
+// drops the queued samples (e.g. after loading a state, so the old audio isn't played)
+void audioSystem::flush()
+{
+	std::lock_guard<std::mutex> lock(audioQueueMutex);
+	audioQueue.clear();
+}
+
 audioSystem::~audioSystem()
 {
 	BASS_Free();

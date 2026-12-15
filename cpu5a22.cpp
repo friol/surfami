@@ -48,6 +48,21 @@ void cpu5a22::reset()
 	regSP = 0x1ff;
 }
 
+void cpu5a22::serialize(stateSerializer& s)
+{
+	s.io(regA_lo); s.io(regA_hi);
+	s.io(regX_lo); s.io(regX_hi);
+	s.io(regY_lo); s.io(regY_hi);
+	s.io(regDBR); s.io(regD); s.io(regPB);
+	s.io(regSP); s.io(regPC);
+	regP.serialize(s);
+
+	s.io(pageBound);
+	s.io(irqRequested);
+	s.io(nmiRequested);
+	s.io(waitingForIrq);
+}
+
 std::vector<std::string> cpu5a22::getRegistersInfo()
 {
 	std::vector<std::string> ret;

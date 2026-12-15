@@ -5,6 +5,7 @@
 
 #include "logger.h"
 #include "audioSystem.h"
+#include "stateSerializer.h"
 
 class audioSystem;
 
@@ -206,6 +207,8 @@ public:
 	void step(audioSystem& theAudioSys);
 
 	std::vector<std::string> getRegisters();
+
+	void serialize(stateSerializer& s);
 };
 
 #endif

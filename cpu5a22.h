@@ -9,6 +9,7 @@
 #include "genericMMU.h"
 #include "mmu.h"
 #include "testMMU.h"
+#include "stateSerializer.h"
 
 class regStatus
 {
@@ -144,7 +145,13 @@ public:
 		return E;
 	}
 
-	unsigned char getByte() 
+	void serialize(stateSerializer& s)
+	{
+		s.io(N); s.io(V); s.io(M); s.io(X); s.io(D);
+		s.io(I); s.io(Z); s.io(C); s.io(B); s.io(E);
+	}
+
+	unsigned char getByte()
 	{
 		if (!E) 
 		{
@@ -247,6 +254,8 @@ public:
 	
 	void setState(unsigned short int pc, unsigned short int a, unsigned short int x, unsigned short int y,
 		unsigned short int sp, unsigned char dbr, unsigned short int d, unsigned char pb, unsigned char p,unsigned char e);
+
+	void serialize(stateSerializer& s);
 
 	void triggerNMI() { nmiRequested = true; }
 	void triggerIRQ() { irqRequested = true; }

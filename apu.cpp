@@ -156,6 +156,49 @@ void apu::reset()
 	//glbTheLogger.logMsg("SPC700 initial PC: 0x"+ sInitialPC);
 }
 
+void apu::serialize(stateSerializer& s)
+{
+	// SPC700
+	s.ioBytes(spc700ram, 0x10000);
+	s.io(regA); s.io(regX); s.io(regY);
+	s.io(regSP); s.io(regPSW); s.io(regPC);
+	s.io(flagN); s.io(flagV); s.io(flagP); s.io(flagB);
+	s.io(flagH); s.io(flagI); s.io(flagZ); s.io(flagC);
+
+	s.io(portsFromCPU);
+	s.io(portsFromSPC);
+	s.io(timer);
+	s.io(romReadable);
+	s.io(apuCycles);
+	s.io(apufcounter);
+	s.io(counter);
+
+	// S-DSP
+	s.io(dspRam);
+	s.io(dspSelectedRegister);
+	s.io(channels);
+	s.io(mainVolLeft); s.io(mainVolRight);
+	s.io(echoVolLeft); s.io(echoVolRight);
+	s.io(echoOutL); s.io(echoOutR);
+	s.io(feedbackVolume);
+	s.io(dspFlagReg);
+	s.io(dspDIR);
+	s.io(evenCycle);
+	s.io(dspReset);
+	s.io(mute);
+	s.io(echoWrites);
+	s.io(firBufferIndex);
+	s.io(echoBufferAdr);
+	s.io(echoBufferIndex);
+	s.io(firValues);
+	s.io(firBufferL);
+	s.io(firBufferR);
+	s.io(echoLength);
+	s.io(echoDelay);
+	s.io(noiseRate);
+	s.io(noiseSample);
+}
+
 void apu::setState(unsigned short int initialPC, unsigned char initialA, unsigned char initialX, unsigned char initialY, unsigned short int initialSP, unsigned char initialFlags)
 {
 	regPC = initialPC;

@@ -11,6 +11,7 @@
 #include "apu.h"
 #include "cpu5a22.h"
 #include "genericMMU.h"
+#include "stateSerializer.h"
 
 struct DMA 
 {
@@ -125,6 +126,8 @@ public:
 	}
 
 	void setIrqTriggered() { irqTriggered = true; }
+
+	void serialize(stateSerializer& s);
 
 	void resetHDMA(bool midFrame);
 	void executeHDMA();

@@ -24,6 +24,39 @@ mmu::mmu(ppu& thePPU,apu& theAPU)
 	}
 }
 
+void mmu::serialize(stateSerializer& s)
+{
+	// I/O registers kept in bank 0 (DMA channels, CPU math, etc.) and WRAM; ROM is not saved
+	s.ioBytes(snesRAM, 0x8000);
+	s.ioBytes(snesRAM + 0x7e0000, 0x20000);
+
+	// SRAM, at the same place the writes go (see write8)
+	if (hasSRAM)
+	{
+		if (!isHiRom) s.ioBytes(snesRAM + 0x700000, sramSize);
+		else s.ioBytes(snesRAM + 0x206000, sramSize);
+	}
+
+	s.io(nmiFlag);
+	s.io(nmiTimen);
+	s.io(vIrqEnabled);
+	s.io(vIrqTimer);
+	s.io(hIrqEnabled);
+	s.io(hIrqTimer);
+	s.io(irqTriggered);
+
+	s.io(oldJoyWR);
+	s.io(latchLine);
+	s.io(latchedState);
+
+	s.io(cgramAddress);
+	s.io(HDMAS);
+	s.io(wram281x);
+	s.io(m_read_ophct);
+	s.io(m_read_opvct);
+	s.io(cpuOpenBus);
+}
+
 void mmu::DMAstart(unsigned char val)
 {
 	// DMA start - bit set indicates which of the 8 DMA channels to start

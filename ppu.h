@@ -4,6 +4,7 @@
 #include <vector>
 #include <string>
 #include "logger.h"
+#include "stateSerializer.h"
 
 extern logger glbTheLogger;
 
@@ -294,6 +295,8 @@ public:
 	}
 
 	unsigned char m_stat78 = 0;
+
+	void serialize(stateSerializer& s);
 
 	~ppu();
 };
