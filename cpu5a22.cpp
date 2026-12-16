@@ -32,6 +32,26 @@ cpu5a22::cpu5a22(genericMMU* theMMU,bool isTestMMUVar)
 		pMMU = (mmu*)theMMU;
 	}
 
+	powerOn();
+}
+
+// state at power on: registers and pending interrupts cleared (reset() then loads the reset vector)
+void cpu5a22::powerOn()
+{
+	regA_lo = regA_hi = 0;
+	regX_lo = regX_hi = 0;
+	regY_lo = regY_hi = 0;
+	regDBR = 0;
+	regD = 0;
+	regPB = 0;
+	regSP = 0;
+	regPC = 0;
+	regP = regStatus();
+
+	pageBound = false;
+	irqRequested = false;
+	nmiRequested = false;
+	waitingForIrq = false;
 }
 
 void cpu5a22::reset()

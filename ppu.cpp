@@ -7,40 +7,12 @@
 
 ppu::ppu()
 {
-	for (int bg = 0;bg < 4;bg++)
-	{
-		bgTileMapBaseAddress[bg] = 0;
-		bgScrollX[bg] = 0;
-		bgScrollY[bg] = 0;
-	}
-
-	for (int addr = 0;addr < 0x8000;addr++)
-	{
-		vram[addr] = 0;
-	}
-
-	for (int addr = 0;addr < 0x220;addr++)
-	{
-		OAM[addr] = 0;
-	}
-
 	screenFramebuffer = new unsigned char[ppuResolutionX * ppuResolutionY * 4];
-	for (unsigned int pos = 0;pos < (ppuResolutionX * ppuResolutionY * 4);pos++)
-	{
-		screenFramebuffer[pos] = 0;
-	}
-
 	screenFramebufferHires = new unsigned char[ppuResolutionX*2 * ppuResolutionY*2 * 4];
-	for (unsigned int pos = 0;pos < (ppuResolutionX*2 * ppuResolutionY*2 * 4);pos++)
-	{
-		screenFramebufferHires[pos] = 0;
-	}
-
+	displayFramebufferHires = new unsigned char[ppuResolutionX * 2 * ppuResolutionY * 2 * 4];
 	vramViewerBitmap = new unsigned char[vramViewerXsize * vramViewerYsize * 4];
-	for (int pos = 0;pos < (vramViewerXsize * vramViewerYsize * 4);pos++)
-	{
-		vramViewerBitmap[pos] = 0;
-	}
+
+	powerOn();
 
 	brightnessLookup = new unsigned char[256 * 16];
 	for (unsigned int col = 0;col <256;col++)
@@ -54,6 +26,98 @@ ppu::ppu()
 			brightnessLookup[(col * 16) + level] = (unsigned char)val;
 		}
 	}
+}
+
+// state at power on: everything cleared (also used when a new ROM is loaded)
+void ppu::powerOn()
+{
+	setStandard(0);
+
+	memset(vram, 0, sizeof(vram));
+	memset(cgram, 0, sizeof(cgram));
+	memset(palarrLookup, 0, sizeof(palarrLookup));
+	cgramIdx = 0;
+	memset(OAM, 0, sizeof(OAM));
+	OAMAddr = 0;
+	OAMAddrSave = 0;
+	OAM_Lsb = 0;
+	oamPriRot = false;
+
+	vmainVRAMAddrIncrMode = 0;
+	vramAddressLower = 0;
+	vramAddressUpper = 0;
+	vramReadLatch = 0;
+
+	bgMode = 0;
+	bgTileBaseAddress = 0;
+	mainScreenDesignation = 0;
+	subScreenDesignation = 0;
+	iniDisp = 0;
+	obSel = 0;
+	screenDisabled = 0;
+	cgwSel = 0;
+	cgaddsub = 0;
+	setini = 0;
+	mosaicReg = 0;
+	memset(coldataColor, 0, sizeof(coldataColor));
+
+	for (int bg = 0;bg < 4;bg++)
+	{
+		bgTileMapBaseAddress[bg] = 0;
+		bgScrollX[bg] = 0;
+		bgScrollY[bg] = 0;
+		isBgActive[bg] = true;
+	}
+	BGSCROLL_L1 = 0;
+	BGSCROLL_L2 = 0;
+
+	memset(m7matrix, 0, sizeof(m7matrix));
+	m7prev = 0;
+	m7largeField = false;
+	m7charFill = false;
+	m7xFlip = false;
+	m7yFlip = false;
+	m7extBg = false;
+	m7startX = 0;
+	m7startY = 0;
+
+	memset(windowxpos, 0, sizeof(windowxpos));
+	windowTMW = 0;
+	windowTSW = 0;
+	w12sel = 0;
+	w34sel = 0;
+	wobjsel = 0;
+	wbglog = 0;
+	wobjlog = 0;
+
+	scanline = 0;
+	internalCyclesCounter = 0;
+	hdmaStartedForThisLine = false;
+	writeBreakpoint = false;
+	opvctFlipFlop = false;
+	openBus = 0;
+	m_ppu2_open_bus = 0;
+	m_stat78 = 0;
+
+	// rendering buffers
+	memset(bgColorAppo, 0, sizeof(bgColorAppo));
+	memset(bgPriorityAppo, 0, sizeof(bgPriorityAppo));
+	memset(bgIsTransparentAppo, 0, sizeof(bgIsTransparentAppo));
+	memset(objColorAppo, 0, sizeof(objColorAppo));
+	memset(objPriorityAppo, 0, sizeof(objPriorityAppo));
+	memset(objIsTransparentAppo, 0, sizeof(objIsTransparentAppo));
+	memset(objPaletteAppo, 0, sizeof(objPaletteAppo));
+	memset(bgColorAppoHires, 0, sizeof(bgColorAppoHires));
+	memset(bgPriorityAppoHires, 0, sizeof(bgPriorityAppoHires));
+	memset(bgIsTransparentAppoHires, 0, sizeof(bgIsTransparentAppoHires));
+	memset(objColorAppoHires, 0, sizeof(objColorAppoHires));
+	memset(objPriorityAppoHires, 0, sizeof(objPriorityAppoHires));
+	memset(objIsTransparentAppoHires, 0, sizeof(objIsTransparentAppoHires));
+
+	memset(screenFramebuffer, 0, ppuResolutionX * ppuResolutionY * 4);
+	memset(screenFramebufferHires, 0, ppuResolutionX * 2 * ppuResolutionY * 2 * 4);
+	memset(displayFramebufferHires, 0, ppuResolutionX * 2 * ppuResolutionY * 2 * 4);
+	memset(vramViewerBitmap, 0, vramViewerXsize * vramViewerYsize * 4);
 }
 
 void ppu::serialize(stateSerializer& s)
@@ -2092,7 +2156,11 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 		// NMI
 		if (scanline == vblankStartScanline)
 		{
+			// all the visible scanlines are rendered: this is the frame to show
+			memcpy(displayFramebufferHires, screenFramebufferHires, ppuResolutionX * 2 * ppuResolutionY * 2 * 4);
+
 			theMMU.setNMIFlag();
+			theMMU.autoJoypadRead();
 			// trigger nmi if not blocked
 			if (theMMU.isVblankNMIEnabled())
 			{
@@ -2123,6 +2191,7 @@ ppu::~ppu()
 {
 	delete(screenFramebuffer);
 	delete(screenFramebufferHires);
+	delete(displayFramebufferHires);
 	delete(vramViewerBitmap);
 	delete(brightnessLookup);
 }

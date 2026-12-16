@@ -1071,14 +1071,6 @@ void renderTvNoise(unsigned char* framebuffer, int width, int height)
     }
 }
 
-// clears the screen buffers (e.g. removes the TV static when a ROM is loaded: the PPU doesn't redraw the last scanline)
-void clearScreen(ppu& thePPU)
-{
-    const size_t w = thePPU.getPPUResolutionX(), h = thePPU.getPPUResolutionY();
-    memset(thePPU.getPPUFramebuffer(), 0, w * h * 4);
-    memset(thePPU.getHiresFramebuffer(), 0, (w * 2) * (h * 2) * 4);
-}
-
 void saveScreenshot(ppu& thePPU)
 {
     bmp::Bitmap image(thePPU.getPPUResolutionX() * 2, thePPU.getPPUResolutionY() * 2);
@@ -1098,7 +1090,7 @@ void saveScreenshot(ppu& thePPU)
 }
 
 // ROM file dialog: setup, opening at startup, loading the selected ROM
-void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, ImGui::FileBrowser& fileDialog, std::vector<std::string>& romLoadingLog, int& emustatus, bool& isInitialOpening)
+void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, audioSystem& theAudioSys, unsigned long int& totCPUCycles, ImGui::FileBrowser& fileDialog, std::vector<std::string>& romLoadingLog, int& emustatus, bool& isInitialOpening)
 {
     static bool fileDialogInited = false;
     if (!fileDialogInited)
@@ -1137,6 +1129,19 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, ImGui::FileBrow
         std::string archiveEntry = fileDialog.GetSelectedArchiveEntry();
         glbTheLogger.logMsg("Ok, trying to load rom:" + romName + (archiveEntry.empty() ? "" : " [" + archiveEntry + "]"));
 
+        // the previous game's SRAM goes to its .srm file, then the whole machine is powered on again from scratch
+        ourMMU.saveSram();
+        thePPU.powerOn();
+        theAPU.powerOn();
+        theAPU.reset();
+        ourMMU.powerOn();
+        theCPU.powerOn();
+        theAudioSys.flush();
+        totCPUCycles = 0;
+        romLoadingLog.clear();
+        g_romBaseName.clear();
+        g_saveStateSlot = g_loadStateSlot = -1;
+
         bool isHiRom = false;
         int snesStandard = 0;
         romLoader theRomLoader;
@@ -1144,16 +1149,18 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, ImGui::FileBrow
         {
             ourMMU.setStandard(snesStandard);
             ourMMU.setHiRom(isHiRom);
-            ourMMU.setStandard(snesStandard);
 
             theCPU.reset();
             ourMMU.setCPU(theCPU);
 
             g_romBaseName = std::filesystem::path(romName).stem().string();
+            emustatus = 1;
         }
-
-        emustatus = 1;
-        clearScreen(thePPU);
+        else
+        {
+            // nothing to run: back to the TV static
+            emustatus = -1;
+        }
 
         fileDialog.ClearSelected();
     }
@@ -1644,7 +1651,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
         {
             displayMainMenuBar(thePPU, theDebugger5a22, theDebuggerSPC700, fileDialog, isMusicOn);
             displayStatusBar();
-            handleRomLoading(theCPU, theMMU, thePPU, fileDialog, romLoadingLog, emustatus, isInitialOpening);
+            handleRomLoading(theCPU, theMMU, thePPU, theAPU, theAudioSys, totCPUCycles, fileDialog, romLoadingLog, emustatus, isInitialOpening);
             if (g_windows[WND_ROM_LOG].visible) displayRomLoadingLogWindow(romLoadingLog);
             if (g_windows[WND_CPU_DEBUGGER].visible) displayDebugWindow(theCPU, theDebugger5a22, theMMU, isDebugWindowFocused, rush, rushToAddress, jumpToAppoBuf, totCPUCycles, emustatus, thePPU);
             else isDebugWindowFocused = false;

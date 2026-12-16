@@ -14,13 +14,7 @@ apu::apu()
 	// allocate memory
 	spc700ram = new unsigned char[0x10000];
 
-	for (int i = 0;i < 0x10000;i++)
-	{
-		spc700ram[i] = 0;
-	}
-
-	read8 = &apu::internalRead8;
-	write8 = &apu::internalWrite8;
+	powerOn();
 
 	// load ipl rom
 	std::vector<unsigned char> vec;
@@ -55,65 +49,56 @@ apu::apu()
 	}
 
 	bootRomLoaded = true;
+}
 
-	for (int i = 0;i < 4;i++)
-	{
-		portsFromCPU[i] = 0;
-		portsFromSPC[i] = 0;
-	}
+// state at power on: everything cleared (also used when a new ROM is loaded); the IPL rom is kept
+void apu::powerOn()
+{
+	memset(spc700ram, 0, 0x10000);
+	read8 = &apu::internalRead8;
+	write8 = &apu::internalWrite8;
+	romReadable = true;
 
-	// init timers
-	for (int i = 0; i < 3; i++) 
-	{
-		timer[i].cycles = 0;
-		timer[i].divider = 0;
-		timer[i].target = 0;
-		timer[i].counter = 0;
-		timer[i].enabled = false;
-	}
+	regA = 0;
+	regX = 0;
+	regY = 0;
+	regSP = 0;
+	regPSW = 0;
+	regPC = 0;
+	flagN = flagV = flagP = flagB = flagH = flagI = flagZ = flagC = false;
 
+	memset(portsFromCPU, 0, sizeof(portsFromCPU));
+	memset(portsFromSPC, 0, sizeof(portsFromSPC));
+	memset(timer, 0, sizeof(timer));
+	apuCycles = 0;
+	apufcounter = 0.0;
 	counter = 0;
+
+	// S-DSP
+	memset(dspRam, 0, sizeof(dspRam));
+	dspRam[0x7c] = 0xff;
+	dspSelectedRegister = 0;
+	memset(channels, 0, sizeof(channels));
+	mainVolLeft = mainVolRight = 0;
+	echoVolLeft = echoVolRight = 0;
+	echoOutL = echoOutR = 0;
+	feedbackVolume = 0;
+	dspFlagReg = 0;
 	dspDIR = 0;
 	evenCycle = true;
-
-	dspReset=false;
-	mute=false;
-	echoWrites=false;
-	noiseRate=0;
+	dspReset = false;
+	mute = false;
+	echoWrites = false;
+	firBufferIndex = 0;
+	echoBufferAdr = 0;
+	echoBufferIndex = 0;
+	memset(firValues, 0, sizeof(firValues));
+	memset(firBufferL, 0, sizeof(firBufferL));
+	memset(firBufferR, 0, sizeof(firBufferR));
+	echoLength = 0;
+	echoDelay = 0;
+	noiseRate = 0;
 	noiseSample = 0x4000;
-	
-	// init DSP channels
-	for (int i = 0;i < 8;i++)
-	{
-		channels[i].keyOn = false;
-		channels[i].keyOff= false;
-		channels[i].leftVol = 0;
-		channels[i].rightVol = 0;
-		channels[i].samplePitch = 0;
-		channels[i].sampleSourceEntry = 0;
-		channels[i].startDelay = 0;
-		channels[i].adsrState = 0;
-		channels[i].brrHeader = 0;
-		channels[i].blockOffset = 0;
-		channels[i].decodeOffset = 0;
-		channels[i].bufferOffset = 0;
-		channels[i].gain = 0;
-		channels[i].useNoise = false;
-
-		memset(channels[i].adsrRates, 0, sizeof(channels[i].adsrRates));
-		channels[i].sustainLevel = 0;
-		channels[i].gainSustainLevel = 0;
-		channels[i].useGain = false;
-		channels[i].gainMode = 0;
-		channels[i].directGain = false;
-		channels[i].gainValue = 0;
-		channels[i].preclampGain = 0;
-
-		memset(channels[i].decodeBuffer, 0, sizeof(channels[i].decodeBuffer));
-	}
-
-	memset(dspRam, 0, 0x80);
-	dspRam[0x7c] = 0xff;
 }
 
 void apu::useTestMMU()

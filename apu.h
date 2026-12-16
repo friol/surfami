@@ -172,6 +172,7 @@ private:
 public:
 
 	apu();
+	void powerOn();
 	void reset();
 	~apu();
 

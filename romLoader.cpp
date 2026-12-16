@@ -307,19 +307,7 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 	if (hasSram)
 	{
 		theMMU.hasSram(sramFileName, (unsigned int)sramData.size());
-		if (isHirom) theMMU.setHiRom(true);
-
-		for (int pos = 0;pos < sramData.size();pos++)
-		{
-			if (!isHirom)
-			{
-				theMMU.write8(0x700000 + pos, sramData[pos]);
-			}
-			else
-			{
-				theMMU.write8(0x206000 + pos, sramData[pos]);
-			}
-		}
+		theMMU.loadSram(sramData);
 	}
 
 	// RESET (emulation)	0xFFFC / 0xFFFD

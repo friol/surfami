@@ -13,15 +13,45 @@ mmu::mmu(ppu& thePPU,apu& theAPU)
 	pPPU = &thePPU;
 	pAPU = &theAPU;
 	snesRAM = new unsigned char[0x1000000];
-	for (int pos = 0;pos < 0x1000000;pos++)
-	{
-		snesRAM[pos] = 0;
-	}
+	powerOn();
+}
 
+// state at power on: memory (ROM and SRAM included) and registers cleared, no ROM loaded
+void mmu::powerOn()
+{
+	memset(snesRAM, 0, 0x1000000);
+
+	nmiFlag = false;
+	nmiTimen = 0;
+	vIrqEnabled = false;
+	vIrqTimer = 0;
+	hIrqEnabled = false;
+	hIrqTimer = 0;
+	irqTriggered = false;
+
+	isHiRom = false;
+	hasSRAM = false;
+	sramSize = 0;
+	sramFileName = "";
+	sram.clear();
+	standard = 0;
+
+	oldJoyWR = 0;
+	latchLine = false;
+	latchedState = 0;
+	isKeyDownPressed = isKeyUpPressed = isKeyLeftPressed = isKeyRightPressed = false;
+	isKeyStartPressed = isKeySelectPressed = false;
+	isKeyAPressed = isKeyBPressed = isKeyXPressed = isKeyYPressed = isKeyLPressed = isKeyRPressed = false;
+
+	cgramAddress = 0;
 	for (int i = 0; i < 8; i++)
 	{
-		HDMAS[i].hdmaEnable(0);
+		HDMAS[i] = DMA();
 	}
+	memset(wram281x, 0, sizeof(wram281x));
+	m_read_ophct = false;
+	m_read_opvct = false;
+	cpuOpenBus = 0;
 }
 
 void mmu::serialize(stateSerializer& s)
@@ -30,12 +60,7 @@ void mmu::serialize(stateSerializer& s)
 	s.ioBytes(snesRAM, 0x8000);
 	s.ioBytes(snesRAM + 0x7e0000, 0x20000);
 
-	// SRAM, at the same place the writes go (see write8)
-	if (hasSRAM)
-	{
-		if (!isHiRom) s.ioBytes(snesRAM + 0x700000, sramSize);
-		else s.ioBytes(snesRAM + 0x206000, sramSize);
-	}
+	if (hasSRAM) s.ioBytes(sram.data(), sram.size());
 
 	s.io(nmiFlag);
 	s.io(nmiTimen);
@@ -735,7 +760,7 @@ void mmu::write8(unsigned int address, unsigned char val)
 		{
 			// SRAM
 			//glbTheLogger.logMsg("Writing "+std::to_string(val)+" on SRAM addr "+std::to_string(adr));
-			snesRAM[0x206000+((adr-0x6000)%sramSize)] = val;
+			sram[hiRomSramOffset(bank_nr, adr)] = val;
 			return;
 		}
 
@@ -749,7 +774,7 @@ void mmu::write8(unsigned int address, unsigned char val)
 			( ((bank_nr >= 0x70) && (bank_nr < 0x7e)) || (bank_nr>=0xf0) )
 		   )
 		{
-			snesRAM[0x700000 | (adr % sramSize)] = val;
+			sram[adr % sramSize] = val;
 		}
 		else if ((bank_nr == 0x7e) || (bank_nr == 0x7f))
 		{
@@ -935,17 +960,14 @@ unsigned char mmu::readBus(unsigned int address)
 			// bits 2-7 are open bus
 			ret |= (cpuOpenBus & 0xfc);
 
-			if ((nmiTimen & 0x01) == 0x01)
-			{
-				return 0xff;
-			}
-			
 			return ret;
 		}
 		else if (adr == 0x4017)
 		{
 			// 4017h/Read - JOYB - Joypad Input Register B (R)
-			return 0xff;
+			// nothing is connected to port 2: data bits read 0 (games check the controller signature, see College Slam),
+			// bits 2-4 always 1, bits 5-7 open bus
+			return 0x1c | (cpuOpenBus & 0xe0);
 		}
 		else if (adr == 0x4210)
 		{
@@ -975,11 +997,6 @@ unsigned char mmu::readBus(unsigned int address)
 			int intcyc = pPPU->getInternalCyclesCounter();
 			if (/*(intcyc<1) ||*/ (intcyc>(1096 / 6))) res |= 0x40;
 			return res;
-		}
-		else if (adr == 0x4017)
-		{
-			// 4017h/Read - JOYB - Joypad Input Register B (R) TODO
-			return 0x1c;
 		}
 		else if (adr == 0x4218)
 		{
@@ -1041,11 +1058,11 @@ unsigned char mmu::readBus(unsigned int address)
 
 			return res;
 		}
-		//else if ((adr == 0x421a)|| (adr == 0x421b))
-		//{
-		//	// 421Ah/421Bh - JOY2L/JOY2H - Joypad 2 (gameport 2, pin 4) (R) TODO
-		//	return 0;
-		//}
+		else if ((adr >= 0x421a) && (adr <= 0x421f))
+		{
+			// 421Ah-421Fh - JOY2/JOY3/JOY4 - auto read of port 2: nothing connected
+			return 0;
+		}
 		else if ((adr == 0x430a) || (adr == 0x431a) || (adr == 0x432a) || (adr == 0x433a) || (adr == 0x434a) || (adr == 0x435a) || (adr == 0x436a) || (adr == 0x437a))
 		{
 			// 43xAh - NTRLx - HDMA Line - Counter(from current Table entry) (R / W)
@@ -1120,10 +1137,7 @@ unsigned char mmu::readBus(unsigned int address)
 					(adr >= 0x6000))
 		{
 			// SRAM
-			//unsigned char res = snesRAM[(bank_nr << 16) | (adr % sramSize)];
-			//glbTheLogger.logMsg("Returning ["+std::to_string(res) + "] for SRAM");
-			//return snesRAM[(bank_nr << 16) | (adr % sramSize)];
-			return snesRAM[0x206000+((adr-0x6000) % sramSize)];
+			return sram[hiRomSramOffset(bank_nr, adr)];
 		}
 		else if ((adr >= 0x2144) && (adr < 0x2180))
 		{
@@ -1159,7 +1173,7 @@ unsigned char mmu::readBus(unsigned int address)
 		{
 			if ( ((bank_nr >= 0x70) && (bank_nr < 0x7e)) || (bank_nr>=0xf0) ) 
 			{
-				return snesRAM[0x700000 | (adr % sramSize)];
+				return sram[adr % sramSize];
 			}
 			else return snesRAM[address];
 		}
@@ -1172,27 +1186,16 @@ unsigned char mmu::readBus(unsigned int address)
 
 mmu::~mmu()
 {
-	// save SRAM if present
+	saveSram();
+	delete(snesRAM);
+}
+
+// writes the SRAM of the loaded ROM (if it has one) to its .srm file
+void mmu::saveSram()
+{
 	if (hasSRAM)
 	{
 		std::fstream fout(sramFileName, std::fstream::out | std::fstream::binary);
-		if (!isHiRom)
-		{
-			for (unsigned int b = 0;b < sramSize;b++)
-			{
-				unsigned char theByte = read8(0x700000 + b);
-				fout.write(reinterpret_cast<char*>(&theByte), 1);
-			}
-		}
-		else
-		{
-			for (unsigned int b = 0;b < sramSize;b++)
-			{
-				unsigned char theByte = read8(0x206000 + b);
-				fout.write(reinterpret_cast<char*>(&theByte), 1);
-			}
-		}
+		fout.write(reinterpret_cast<const char*>(sram.data()), sram.size());
 	}
-
-	delete(snesRAM);
 }

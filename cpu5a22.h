@@ -235,6 +235,7 @@ private:
 public:
 
 	cpu5a22(genericMMU* theMMU,bool isTestMMUVar);
+	void powerOn();
 	void reset();
 	int stepOne();
 	

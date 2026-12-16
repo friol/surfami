@@ -112,6 +112,7 @@ private:
 
 	unsigned char* screenFramebuffer;
 	unsigned char* screenFramebufferHires;
+	unsigned char* displayFramebufferHires; // last complete frame, copied at vblank start: what is shown (no tearing)
 
 	void renderBackdrop();
 	void renderSpritesScanline(int scanlinenum);
@@ -127,7 +128,7 @@ private:
 
 	unsigned int scanline=0;
 
-	unsigned int vblankStartScanline = 0xf0;
+	unsigned int vblankStartScanline = 0xe0; // right after the 224 visible scanlines (0-223)
 	unsigned int cyclesPerScanline = 1364/6;
 	unsigned int hdmaStartingPos = (256 * 4)/6;
 	unsigned int totScanlines = 262;
@@ -256,7 +257,7 @@ public:
 	int getPPUResolutionX() { return ppuResolutionX; }
 	int getPPUResolutionY() { return ppuResolutionY; }
 	unsigned char* getPPUFramebuffer() { return screenFramebuffer; }
-	unsigned char* getHiresFramebuffer() { return screenFramebufferHires; }
+	unsigned char* getHiresFramebuffer() { return displayFramebufferHires; }
 
 	void toggleBgActive(int bgnum) { isBgActive[bgnum] = !isBgActive[bgnum]; }
 
@@ -269,19 +270,10 @@ public:
 
 	unsigned short int* getVRAMPtr() { return vram; }
 	unsigned char* getCGRAMPtr() { return cgram; }
-	void setStandard(int val) 
-	{ 
-		standard = val; 
-		if (standard == 0)
-		{
-			vblankStartScanline = 0xe0;
-			totScanlines = 262;
-		}
-		else
-		{
-			vblankStartScanline = 0xe0;
-			totScanlines = 312;
-		}
+	void setStandard(int val)
+	{
+		standard = val;
+		totScanlines = (standard == 0) ? 262 : 312;
 	}
 
 	int getCurrentScanline() 
@@ -296,6 +288,7 @@ public:
 
 	unsigned char m_stat78 = 0;
 
+	void powerOn();
 	void serialize(stateSerializer& s);
 
 	~ppu();

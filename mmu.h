@@ -7,6 +7,8 @@
 #include <sstream>
 #include <string>
 #include <fstream>
+#include <vector>
+#include <algorithm>
 #include "ppu.h"
 #include "apu.h"
 #include "cpu5a22.h"
@@ -65,6 +67,9 @@ private:
 	bool hasSRAM = false;
 	unsigned int sramSize = 0;
 	std::string sramFileName = "";
+	std::vector<unsigned char> sram;
+	// HiROM: 8K of SRAM at $6000-$7FFF of each bank $20-$3F/$A0-$BF, consecutive banks map consecutive 8K blocks
+	unsigned int hiRomSramOffset(unsigned char bank, unsigned short int adr) { return ((((unsigned int)bank & 0x1f) << 13) | (adr - 0x6000u)) % sramSize; }
 	int standard = 0; // 0 NTSC, 1 PAL
 	
 	//unsigned short int input1latch = 0;
@@ -106,11 +111,19 @@ private:
 public:
 
 	mmu(ppu& thePPU,apu& theAPU);
+	void powerOn();
+	void saveSram();
 	void setCPU(cpu5a22& theCPU) { pCPU = &theCPU; }
 	void write8(unsigned int address, unsigned char val);
 	unsigned char read8(unsigned int address);
 	unsigned char* getInternalRAMPtr() { return snesRAM; }
-	void hasSram(std::string& sramName, unsigned int sz) { hasSRAM = true; sramFileName = sramName; sramSize = sz; }
+	void hasSram(std::string& sramName, unsigned int sz)
+	{
+		if (sz == 0) return;
+		hasSRAM = true; sramFileName = sramName; sramSize = sz;
+		sram.assign(sz, 0);
+	}
+	void loadSram(const std::vector<unsigned char>& data) { std::copy(data.begin(), data.begin() + (std::min)(data.size(), sram.size()), sram.begin()); }
 	unsigned char get4200() { return nmiTimen; }
 
 	bool isVIRQEnabled() { return vIrqEnabled; }
@@ -134,8 +147,11 @@ public:
 
 	bool isVblankNMIEnabled() { return ((nmiTimen & 0x80) == 0x80); }
 	void setNMIFlag() { nmiFlag = true; }
+	// joypad auto read (at vblank start, if enabled in $4200): it clocks out all the bits of the serial port,
+	// so manual reads of $4016 without a new latch return 1
+	void autoJoypadRead() { if (nmiTimen & 0x01) latchedState = 0xffff; }
 	void clearNMIFlag() { nmiFlag = false; }
-	void setStandard(int val) { standard = val; }
+	void setStandard(int val) { standard = val; pPPU->setStandard(val); }
 	void setHiRom(bool val) { isHiRom = val; }
 
 	void pressSelectKey(bool val) { isKeySelectPressed = val; }
