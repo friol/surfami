@@ -258,6 +258,11 @@ public:
 
 	void serialize(stateSerializer& s);
 
+	// the 65816 polls the interrupts during the last cycle of an instruction; a DMA started by that instruction
+	// runs after the poll, so an interrupt arriving during the DMA is served one instruction later
+	bool skipInterruptPoll = false;
+	void delayInterruptsAfterDMA() { skipInterruptPoll = true; }
+
 	void triggerNMI() { nmiRequested = true; }
 	void triggerIRQ() { irqRequested = true; }
 	void clearIRQ() { irqRequested = false; }

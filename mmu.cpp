@@ -216,6 +216,9 @@ void mmu::DMAstart(unsigned char val)
 
 	snesRAM[0x420b] = 0x00;
 	accessTiming = true;
+
+	// an interrupt arriving during the DMA is served after the next instruction
+	if (pCPU) pCPU->delayInterruptsAfterDMA();
 }
 
 void mmu::resetHDMA(bool midFrame)

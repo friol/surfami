@@ -52,6 +52,7 @@ void cpu5a22::powerOn()
 	irqRequested = false;
 	nmiRequested = false;
 	waitingForIrq = false;
+	skipInterruptPoll = false;
 }
 
 void cpu5a22::reset()
@@ -558,7 +559,12 @@ int cpu5a22::doSBC(unsigned int addr)
 
 int cpu5a22::stepOne()
 {
-	if (nmiRequested)
+	if (skipInterruptPoll)
+	{
+		// the previous instruction started a DMA: interrupts are checked from the next one (see delayInterruptsAfterDMA)
+		skipInterruptPoll = false;
+	}
+	else if (nmiRequested)
 	{
 		if (waitingForIrq)
 		{

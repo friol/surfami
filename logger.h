@@ -10,7 +10,7 @@ class logger
 private:
 
 	bool log2file = true;
-	FILE* logFile;
+	FILE* logFile = nullptr;
 
 	const int maxQueueDim = 100;
 	std::vector<std::string> msgQueue;

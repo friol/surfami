@@ -5,8 +5,8 @@
 
 logger::logger()
 {
-	errno_t err;
-	err=fopen_s(&logFile,"surFami.log", "wt");
+	// the file may be already open in another surFami instance: then only the in-memory log is kept
+	if (fopen_s(&logFile, "surFami.log", "wt") != 0) logFile = nullptr;
 }
 
 void logger::logMsg(std::string msg)
@@ -21,7 +21,7 @@ void logger::logMsg(std::string msg)
 		msgQueue.push_back(msg);
 	}
 
-	if (log2file)
+	if (log2file && logFile)
 	{
 		char timestampBuf[1024];
 		memset(timestampBuf, 0, 1024);
@@ -34,10 +34,11 @@ void logger::logMsg(std::string msg)
 		std::chrono::seconds::rep milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(tse).count() % 1000;
 
 		snprintf(timestampBuf, 1024, "%02d/%02d/%02d %02d:%02d:%02d.%llu", lt.tm_mday, lt.tm_mon + 1, lt.tm_year % 100, lt.tm_hour, lt.tm_min, lt.tm_sec, milliseconds);
-		fprintf(logFile, timestampBuf);
-		fprintf(logFile, " ");
-		fprintf(logFile, msg.c_str());
-		fprintf(logFile, "\n");
+		// fputs: the message is not a format string (it may contain '%')
+		fputs(timestampBuf, logFile);
+		fputs(" ", logFile);
+		fputs(msg.c_str(), logFile);
+		fputs("\n", logFile);
 	}
 }
 
@@ -48,5 +49,5 @@ std::vector<std::string> logger::getMessages()
 
 logger::~logger()
 {
-	fclose(logFile);
+	if (logFile) fclose(logFile);
 }
