@@ -270,6 +270,7 @@
     <ClInclude Include="romLoader.h" />
     <ClInclude Include="romArchive.h" />
     <ClInclude Include="saveState.h" />
+    <ClInclude Include="frameRunner.h" />
     <ClInclude Include="stateSerializer.h" />
     <ClInclude Include="spc700tester.h" />
     <ClInclude Include="testMMU.h" />
@@ -281,7 +282,8 @@
     <ResourceCompile Include="surfami.rc" />
   </ItemGroup>
   <ItemGroup>
-    <Image Include="surf.ico" />
+    <Image Include="surfami.ico" />
+    <Image Include="surFami.banner.png" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

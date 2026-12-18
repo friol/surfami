@@ -52,6 +52,9 @@ void mmu::powerOn()
 	m_read_ophct = false;
 	m_read_opvct = false;
 	cpuOpenBus = 0;
+	fastRom = false;
+	extraMasterClocks = 0;
+	accessTiming = true;
 }
 
 void mmu::serialize(stateSerializer& s)
@@ -80,6 +83,42 @@ void mmu::serialize(stateSerializer& s)
 	s.io(m_read_ophct);
 	s.io(m_read_opvct);
 	s.io(cpuOpenBus);
+	s.io(fastRom);
+}
+
+// master clocks of a CPU access beyond the 6 of a fast cycle:
+// banks 00-3F/80-BF: 0000-1FFF WRAM 8, 2000-3FFF 6, 4000-41FF (joypads) 12, 4200-5FFF 6, 6000-7FFF 8,
+// 8000-FFFF ROM 8 (6 in banks 80-BF with FastROM); banks 40-7F 8; banks C0-FF ROM 8 (6 with FastROM)
+void mmu::addAccessTime(unsigned int address)
+{
+	if (!accessTiming) return;
+	accessCount++;
+
+	const unsigned char bank = (unsigned char)(address >> 16);
+	const unsigned short int adr = address & 0xffff;
+
+	if ((bank & 0x40) == 0)
+	{
+		if (adr < 0x2000) extraMasterClocks += 2;
+		else if (adr < 0x4000) {}
+		else if (adr < 0x4200) extraMasterClocks += 6;
+		else if (adr < 0x6000) {}
+		else if (adr < 0x8000) extraMasterClocks += 2;
+		else if (!((bank & 0x80) && fastRom)) extraMasterClocks += 2;
+	}
+	else if (!((bank & 0x80) && fastRom))
+	{
+		extraMasterClocks += 2;
+	}
+}
+
+void mmu::checkVIRQEnabledMidScanline(bool wasActive)
+{
+	if (!wasActive && isVOnlyIRQConditionTrue() && pCPU)
+	{
+		pCPU->triggerIRQ();
+		irqTriggered = true;
+	}
 }
 
 void mmu::DMAstart(unsigned char val)
@@ -95,10 +134,16 @@ void mmu::DMAstart(unsigned char val)
 
 	if (dmaMask == 0) return; // nothing to do, I hope
 
+	// the CPU is halted during the DMA: 8 master clocks per byte, 8 per channel, about 16 to start/end it.
+	// The bytes are moved with read8/write8, whose access time must not be counted
+	accessTiming = false;
+	extraMasterClocks += 16;
+
 	for (int dmaChannel = 0;dmaChannel < 8;dmaChannel++)
 	{
 		if ((dmaMask & (1 << dmaChannel)) == (1 << dmaChannel))
 		{
+			extraMasterClocks += 8;
 			unsigned char BBusAddr = snesRAM[0x4301 + (dmaChannel * 0x10)];
 			unsigned char DMAConfig = snesRAM[0x4300 + (dmaChannel * 0x10)];
 			unsigned char dma_dir = DMAConfig >> 7;             //  0 - write to BBus, 1 - read from BBus
@@ -152,6 +197,8 @@ void mmu::DMAstart(unsigned char val)
 			unsigned short int aAdr = (unsigned short int)(targetAddr & 0xffff);
 			unsigned int unitPos = 0;
 
+			extraMasterClocks += 8 * byteCount;
+
 			while (byteCount > 0)
 			{
 				dma_transferByte(aAdr, hiBank, (unsigned char)(BBusAddr + bAdrOffsets[dma_mode][unitPos & 3]), dma_dir != 0);
@@ -168,6 +215,7 @@ void mmu::DMAstart(unsigned char val)
 	}
 
 	snesRAM[0x420b] = 0x00;
+	accessTiming = true;
 }
 
 void mmu::resetHDMA(bool midFrame)
@@ -335,6 +383,9 @@ void mmu::executeHDMA()
 
 void mmu::write8(unsigned int address, unsigned char val)
 {
+	addAccessTime(address);
+	syncAPUPorts(address);
+
 	pPPU->openBus = val;
 	cpuOpenBus = val;
 
@@ -393,6 +444,7 @@ void mmu::write8(unsigned int address, unsigned char val)
 		{
 			// NMITIMEN - Interrupt Enable and Joypad Request (W)
 			//glbTheLogger.logMsg("Writing [" + std::to_string(val) + "] to 0x4200 (NMITIMEN - Interrupt Enable and Joypad Request)");
+			const bool vIrqWasActive = isVOnlyIRQConditionTrue();
 			nmiTimen = val;
 			vIrqEnabled= val & 0x20;
 			hIrqEnabled= val & 0x10;
@@ -402,6 +454,7 @@ void mmu::write8(unsigned int address, unsigned char val)
 				irqTriggered = false;
 				if (pCPU) pCPU->clearIRQ();
 			}
+			checkVIRQEnabledMidScanline(vIrqWasActive);
 			return;
 		}
 		else if (adr == 0x2180)
@@ -434,18 +487,28 @@ void mmu::write8(unsigned int address, unsigned char val)
 		}
 		else if (adr == 0x4209)
 		{
+			const bool vIrqWasActive = isVOnlyIRQConditionTrue();
 			vIrqTimer = (vIrqTimer & 0x100) | val;
+			checkVIRQEnabledMidScanline(vIrqWasActive);
 			return;
 		}
 		else if (adr == 0x420a)
 		{
+			const bool vIrqWasActive = isVOnlyIRQConditionTrue();
 			vIrqTimer = (vIrqTimer & 0x0ff) | ((val & 1) << 8);
+			checkVIRQEnabledMidScanline(vIrqWasActive);
 			return;
 		}
 		else if (adr == 0x420B)
 		{
 			// DMA start reg
 			DMAstart(val);
+			return;
+		}
+		else if (adr == 0x420D)
+		{
+			// MEMSEL - Memory-2 Waitstate Control: bit 0 FastROM (6 master clocks for ROM in banks 80h-FFh)
+			fastRom = (val & 0x01) != 0;
 			return;
 		}
 		else if (adr == 0x420C)
@@ -798,6 +861,9 @@ bool mmu::isOpenBusAddress(unsigned short int adr)
 
 unsigned char mmu::read8(unsigned int address)
 {
+	addAccessTime(address);
+	syncAPUPorts(address);
+
 	// every value read goes through the data bus, which keeps it (open bus)
 	const unsigned char val = readBus(address);
 	cpuOpenBus = val;

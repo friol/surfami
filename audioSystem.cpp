@@ -60,7 +60,7 @@ audioSystem::audioSystem()
 
 	// fixed ratio between APU steps and DSP output samples: exactly sampleRate/framesPerSecond samples per emulated frame.
 	// Changing it at runtime would change the music tempo, so the emulation is paced on the audio queue instead (see main loop)
-	internalAudioInc = 9.4f * sampleRate / (framesPerSecond * (float)apuStepsPerFrame);
+	internalAudioInc = 9.4f * sampleRate / apuStepsPerSecond;
 
 	stream = BASS_StreamCreate(info.freq, 2, BASS_SAMPLE_FLOAT, (STREAMPROC*)StreamProc, NULL);
 	BASS_ChannelPlay(stream, FALSE);

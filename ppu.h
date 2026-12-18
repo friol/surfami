@@ -22,7 +22,8 @@ class ppu
 private:
 
 	unsigned int ppuResolutionX = 256;
-	unsigned int ppuResolutionY = 224;
+	unsigned int ppuResolutionY = 239; // framebuffers size: up to 239 visible lines with overscan
+	unsigned int visibleLines = 224;   // visible lines of the last complete frame: 224, or 239 with overscan (SETINI bit 2)
 
 	unsigned char* brightnessLookup;
 
@@ -128,7 +129,7 @@ private:
 
 	unsigned int scanline=0;
 
-	unsigned int vblankStartScanline = 0xe0; // right after the 224 visible scanlines (0-223)
+	unsigned int vblankStartScanline = 0xe0; // right after the visible scanlines: 224 (0-223), or 239 (0-238) with overscan
 	unsigned int cyclesPerScanline = 1364/6;
 	unsigned int hdmaStartingPos = (256 * 4)/6;
 	unsigned int totScanlines = 262;
@@ -206,11 +207,17 @@ public:
 		setini = val;
 	}
 
+	// 2106h - MOSAIC: bits 7-4 block size - 1, bits 3-0 enable for BG4-BG1
 	unsigned char mosaicReg = 0;
+	int mosaicStartLine = 1; // the vertical blocks start from here: the first visible line, or the line where 2106h was written
 	void writeMosaic(unsigned char val)
 	{
 		mosaicReg = val;
+		mosaicStartLine = scanline + 1; // scanline N renders the line N+1
 	}
+	bool isMosaicActive(int bgnum) { return ((mosaicReg >> 4) != 0) && (mosaicReg & (1 << bgnum)); }
+	int getMosaicLine(int bgnum, int line);
+	void applyHorizontalMosaic(int bgnum);
 
 	void writeOAMAddressLow(unsigned char val) 
 	{ 
@@ -255,7 +262,8 @@ public:
 	unsigned char* getVRAMViewerBitmap() { return vramViewerBitmap; }
 
 	int getPPUResolutionX() { return ppuResolutionX; }
-	int getPPUResolutionY() { return ppuResolutionY; }
+	int getPPUResolutionY() { return visibleLines; }
+	int getPPUMaxResolutionY() { return ppuResolutionY; }
 	unsigned char* getPPUFramebuffer() { return screenFramebuffer; }
 	unsigned char* getHiresFramebuffer() { return displayFramebufferHires; }
 

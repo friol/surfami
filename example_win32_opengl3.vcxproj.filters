@@ -140,7 +140,10 @@
     <ResourceCompile Include="surfami.rc" />
   </ItemGroup>
   <ItemGroup>
-    <Image Include="surf.ico">
+    <Image Include="surfami.ico">
+      <Filter>sources</Filter>
+    </Image>
+    <Image Include="surFami.banner.png">
       <Filter>sources</Filter>
     </Image>
   </ItemGroup>

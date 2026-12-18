@@ -113,6 +113,10 @@ namespace ImGui
         // entry chosen inside an archive, empty if the selection is a regular file
         std::string GetSelectedArchiveEntry() const;
 
+        // (surFami) hide the directories with one of the given extensions, eg. { ".szsnes" }
+        // (type filters only apply to regular files)
+        void SetHiddenDirExtensions(const std::vector<std::string> &dirExtensions);
+
     private:
 
         template <class Functor>
@@ -196,6 +200,7 @@ namespace ImGui
 
         std::vector<std::string> archiveExtensions_;
         ArchiveLister archiveLister_;
+        std::vector<std::string> hiddenDirExtensions_;
         bool inArchive_ = false;
         std::filesystem::path archivePath_;
 
@@ -272,6 +277,7 @@ inline ImGui::FileBrowser &ImGui::FileBrowser::operator=(
 
     archiveExtensions_ = copyFrom.archiveExtensions_;
     archiveLister_     = copyFrom.archiveLister_;
+    hiddenDirExtensions_ = copyFrom.hiddenDirExtensions_;
     inArchive_         = copyFrom.inArchive_;
     archivePath_       = copyFrom.archivePath_;
     searchBuf_         = copyFrom.searchBuf_;
@@ -880,6 +886,16 @@ inline void ImGui::FileBrowser::SetArchiveLister(
     archiveLister_ = std::move(lister);
 }
 
+inline void ImGui::FileBrowser::SetHiddenDirExtensions(
+    const std::vector<std::string> &dirExtensions)
+{
+    hiddenDirExtensions_.clear();
+    for(auto &ext : dirExtensions)
+    {
+        hiddenDirExtensions_.push_back(ToLower(ext));
+    }
+}
+
 inline bool ImGui::FileBrowser::IsArchive(const std::filesystem::path &extension) const
 {
     if(!archiveLister_)
@@ -1080,6 +1096,15 @@ inline void ImGui::FileBrowser::UpdateFileRecords()
         }
 
         rcd.extension = p.path().filename().extension();
+
+        if(rcd.isDir && !hiddenDirExtensions_.empty())
+        {
+            const std::string ext = ToLower(u8StrToStr(rcd.extension.u8string()));
+            if(std::find(hiddenDirExtensions_.begin(), hiddenDirExtensions_.end(), ext) != hiddenDirExtensions_.end())
+            {
+                continue;
+            }
+        }
 
         rcd.showName = (rcd.isDir ? "[D] " : (IsArchive(rcd.extension) ? "[Z] " : "[F] ")) +
                        u8StrToStr(p.path().filename().u8string());

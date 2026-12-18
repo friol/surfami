@@ -17,6 +17,7 @@
 #endif
 
 #include <windows.h>
+#include <wincodec.h>
 #include <GL/GL.h>
 #include <tchar.h>
 #include <iomanip>
@@ -44,6 +45,11 @@
 #include "debuggerSPC700.h"
 #include "spc700tester.h"
 #include "saveState.h"
+#include "frameRunner.h"
+
+#pragma comment(lib, "windowscodecs.lib")
+
+const  char* g_surfamiVersion = "1.0.2";
 
 struct WGL_WindowData { HDC hDC; };
 
@@ -62,6 +68,8 @@ static bool             g_vsync = true;
 static bool             g_showFullscreenFps = false;
 static bool             g_noThrottle = false;
 static bool             g_noThrottleChecked = false; // UI checkbox; the "\" key enables no throttling only while held
+static bool             g_paused = false;           // P toggles it: the emulation stops, the UI keeps running
+static frameRunner      g_frameRunner;              // runs the emulation one video frame at a time
 
 // save states: requests from the menu/keys are served between emulated frames
 static const int        g_numStateSlots = 4;
@@ -350,8 +358,11 @@ void setFullscreen(bool fullscreen)
     }
 }
 
-void renderToTexture(GLuint image_texture,int image_width,int image_height,unsigned char* image_data,ImVec2 displaySize=ImVec2(0,0))
+// texture_height: height of the texture when the image uses only its top part (e.g. 224 lines in a 239 lines texture)
+void renderToTexture(GLuint image_texture,int image_width,int image_height,unsigned char* image_data,ImVec2 displaySize=ImVec2(0,0),int texture_height=0)
 {
+    const ImVec2 uv1(1.0f, (texture_height > 0) ? (float)image_height / (float)texture_height : 1.0f);
+
     glBindTexture(GL_TEXTURE_2D, image_texture);
 
     glTexSubImage2D(
@@ -368,15 +379,15 @@ void renderToTexture(GLuint image_texture,int image_width,int image_height,unsig
 
     if ((displaySize.x > 0) && (displaySize.y > 0))
     {
-        ImGui::Image((void*)(intptr_t)image_texture, displaySize);
+        ImGui::Image((void*)(intptr_t)image_texture, displaySize, ImVec2(0, 0), uv1);
     }
     else if (image_width > 256)
     {
-        ImGui::Image((void*)(intptr_t)image_texture, ImVec2((float)image_width, (float)image_height));
+        ImGui::Image((void*)(intptr_t)image_texture, ImVec2((float)image_width, (float)image_height), ImVec2(0, 0), uv1);
     }
     else
     {
-        ImGui::Image((void*)(intptr_t)image_texture, ImVec2((float)image_width * 2, (float)image_height * 2));
+        ImGui::Image((void*)(intptr_t)image_texture, ImVec2((float)image_width * 2, (float)image_height * 2), ImVec2(0, 0), uv1);
     }
 }
 
@@ -765,7 +776,7 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
     const ImVec2 size(srcW * scale, srcH * scale);
     ImGui::SetCursorPos(ImVec2((viewport->Size.x - size.x) * 0.5f, (viewport->Size.y - size.y) * 0.5f));
 
-    renderToTexture(renderTextureHires, image_width * 2, image_height * 2, thePPU.getHiresFramebuffer(), size);
+    renderToTexture(renderTextureHires, image_width * 2, image_height * 2, thePPU.getHiresFramebuffer(), size, thePPU.getPPUMaxResolutionY() * 2);
 
     // no throttle indicator, top left
     if (g_noThrottle)
@@ -796,6 +807,20 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
         drawList->AddText(font, fontSize, pos, IM_COL32(255, 255, 0, 255), fpsText);
     }
 
+    // pause indicator, center
+    if (g_paused)
+    {
+        const char* text = "PAUSED";
+        ImFont* font = ImGui::GetFont();
+        const float fontSize = (std::max)(ImGui::GetFontSize() * 2.0f, viewport->Size.y / 15.0f);
+        const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+        const float margin = fontSize * 0.5f;
+        const ImVec2 pos(viewport->Pos.x + (viewport->Size.x - textSize.x) * 0.5f, viewport->Pos.y + (viewport->Size.y - textSize.y) * 0.5f);
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        drawList->AddRectFilled(ImVec2(pos.x - margin * 0.5f, pos.y - margin * 0.25f), ImVec2(pos.x + textSize.x + margin * 0.5f, pos.y + textSize.y + margin * 0.25f), IM_COL32(0, 0, 0, 140), 4.0f);
+        drawList->AddText(font, fontSize, pos, IM_COL32(255, 204, 0, 255), text);
+    }
+
     // save state messages, bottom center
     if (isStatusMsgVisible())
     {
@@ -820,6 +845,31 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
     }
 }
 
+struct tvWindowAspect
+{
+    float videoRatio = 224.0f / 256.0f; // height / width of the emulated video
+    float titleBarHeight = 0.0f;
+    bool heightDrives = false;          // the user is dragging the top or bottom border
+};
+
+// size constraint of the TV window: the content keeps the video proportions. The height drives the width while
+// the top or bottom border is dragged, otherwise the width drives the height (sides, corners, no resize).
+// The choice depends on what is dragged, not on the mouse movement, so it doesn't change from frame to frame
+static void keepTVWindowAspect(ImGuiSizeCallbackData* data)
+{
+    const tvWindowAspect* aspect = (const tvWindowAspect*)data->UserData;
+
+    if (aspect->heightDrives)
+    {
+        const float contentHeight = data->DesiredSize.y - aspect->titleBarHeight;
+        data->DesiredSize.x = floorf(contentHeight / aspect->videoRatio + 0.5f);
+    }
+    else
+    {
+        data->DesiredSize.y = floorf(data->DesiredSize.x * aspect->videoRatio + 0.5f) + aspect->titleBarHeight;
+    }
+}
+
 void displaySNESScreenWindow(GLuint renderTextureHires, int image_width, int image_height,bool& isWindowFocused,ppu& thePPU)
 {
     if (g_isFullscreen)
@@ -828,7 +878,26 @@ void displaySNESScreenWindow(GLuint renderTextureHires, int image_width, int ima
         return;
     }
 
-    ImGui::Begin("SNES TV Output");
+    // The video fills the whole window and the window always keeps the proportions of the emulated video:
+    // the constraint is applied every frame, so it also fits the window at startup and when the video
+    // changes lines (224/239 with overscan)
+    static tvWindowAspect aspect;
+    aspect.videoRatio = (float)image_height / (float)image_width;
+    aspect.titleBarHeight = ImGui::GetFrameHeight();
+    aspect.heightDrives = false;
+    if (ImGuiWindow* tvWindow = ImGui::FindWindowByName("SNES TV Output"))
+    {
+        const ImGuiID active = ImGui::GetActiveID();
+        aspect.heightDrives = (active != 0) &&
+            ((active == ImGui::GetWindowResizeBorderID(tvWindow, ImGuiDir_Up)) || (active == ImGui::GetWindowResizeBorderID(tvWindow, ImGuiDir_Down)));
+    }
+
+    ImGui::SetNextWindowSize(ImVec2((float)image_width * 2, (float)image_height * 2 + aspect.titleBarHeight), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2((float)image_width, (float)image_height + aspect.titleBarHeight), ImVec2(FLT_MAX, FLT_MAX), keepTVWindowAspect, &aspect);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::Begin("SNES TV Output", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
 
     if (ImGui::IsWindowFocused())
     {
@@ -836,16 +905,11 @@ void displaySNESScreenWindow(GLuint renderTextureHires, int image_width, int ima
     }
     else isWindowFocused = false;
 
-    //int vmode = thePPU.getCurrentVideomode();
-    //if (vmode == 0x05)
-    {
-        unsigned char* parrHires = thePPU.getHiresFramebuffer();
-        renderToTexture(renderTextureHires, image_width*2, image_height*2, parrHires);
-    }
-    //else
-    //{
-    //   renderToTexture(renderTexture, image_width, image_height, parr);
-    //}
+    const ImVec2 contentSize = ImGui::GetContentRegionAvail();
+
+    unsigned char* parrHires = thePPU.getHiresFramebuffer();
+    renderToTexture(renderTextureHires, image_width*2, image_height*2, parrHires,
+        ImVec2((std::max)(contentSize.x, 1.0f), (std::max)(contentSize.y, 1.0f)), thePPU.getPPUMaxResolutionY() * 2);
 
     ImGui::End();
 }
@@ -1099,6 +1163,8 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
         fileDialogInited = true;
         fileDialog.SetTitle("Load SNES ROM");
         fileDialog.SetTypeFilters({ ".smc", ".sfc", ".zip", ".7z" });
+        // save data folders of other emulators, eg. "Prince of Persia (E) [!].data.szsnes"
+        fileDialog.SetHiddenDirExtensions({ ".szsnes" });
         fileDialog.SetPwd("D:\\romz\\nintendo\\snes\\");
 
         // double-clicking a .zip/.7z shows the ROMs inside it (all the files if there's no ROM)
@@ -1137,6 +1203,7 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
         ourMMU.powerOn();
         theCPU.powerOn();
         theAudioSys.flush();
+        g_frameRunner.reset();
         totCPUCycles = 0;
         romLoadingLog.clear();
         g_romBaseName.clear();
@@ -1149,12 +1216,15 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
         {
             ourMMU.setStandard(snesStandard);
             ourMMU.setHiRom(isHiRom);
+            // PAL games run at 50 frames per second
+            audioSystem::setVideoStandard(snesStandard);
 
             theCPU.reset();
             ourMMU.setCPU(theCPU);
 
             g_romBaseName = std::filesystem::path(romName).stem().string();
             emustatus = 1;
+            g_paused = false;
         }
         else
         {
@@ -1166,8 +1236,75 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
     }
 }
 
+bool loadBannerTexture(GLuint& texture, int targetWidth, int& outWidth, int& outHeight)
+{
+    // the banner png is embedded as RCDATA; WIC decodes it and scales it down to the display size
+    HRSRC hRes = FindResource(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDR_BANNER), RT_RCDATA);
+    if (!hRes) return false;
+    HGLOBAL hData = LoadResource(GetModuleHandle(nullptr), hRes);
+    if (!hData) return false;
+    BYTE* pngData = (BYTE*)LockResource(hData);
+    DWORD pngSize = SizeofResource(GetModuleHandle(nullptr), hRes);
+
+    HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    bool ok = false;
+    IWICImagingFactory* factory = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapScaler* scaler = nullptr;
+    IWICFormatConverter* converter = nullptr;
+
+    if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))
+        && SUCCEEDED(factory->CreateStream(&stream))
+        && SUCCEEDED(stream->InitializeFromMemory(pngData, pngSize))
+        && SUCCEEDED(factory->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnLoad, &decoder))
+        && SUCCEEDED(decoder->GetFrame(0, &frame)))
+    {
+        UINT w = 0, h = 0;
+        frame->GetSize(&w, &h);
+        outWidth = targetWidth;
+        outHeight = (int)((h * (UINT)targetWidth) / w);
+
+        if (SUCCEEDED(factory->CreateBitmapScaler(&scaler))
+            && SUCCEEDED(scaler->Initialize(frame, outWidth, outHeight, WICBitmapInterpolationModeFant))
+            && SUCCEEDED(factory->CreateFormatConverter(&converter))
+            && SUCCEEDED(converter->Initialize(scaler, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)))
+        {
+            std::vector<unsigned char> pixels(outWidth * outHeight * 4);
+            if (SUCCEEDED(converter->CopyPixels(nullptr, outWidth * 4, (UINT)pixels.size(), pixels.data())))
+            {
+                glGenTextures(1, &texture);
+                glBindTexture(GL_TEXTURE_2D, texture);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+#if defined(GL_UNPACK_ROW_LENGTH) && !defined(__EMSCRIPTEN__)
+                glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+#endif
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, outWidth, outHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+                ok = true;
+            }
+        }
+    }
+
+    if (converter) converter->Release();
+    if (scaler) scaler->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    if (stream) stream->Release();
+    if (factory) factory->Release();
+    if (SUCCEEDED(hrCom)) CoUninitialize();
+
+    return ok;
+}
+
 void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC700& theDebuggerSPC, ImGui::FileBrowser& fileDialog, bool& isMusicOn)
 {
+    static GLuint bannerTexture = 0;
+    static int bannerWidth = 0, bannerHeight = 0;
+    static bool bannerLoaded = false;
+
     bool openAbout = false;
 
     if (ImGui::BeginMainMenuBar())
@@ -1213,6 +1350,7 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
             if (ImGui::MenuItem("VSync", nullptr, &vsync)) setVSync(vsync);
 
             ImGui::MenuItem("No throttle", "hold \\", &g_noThrottleChecked);
+            ImGui::MenuItem("Pause", "P", &g_paused, !g_romBaseName.empty());
 
             ImGui::Separator();
             if (ImGui::MenuItem("Fullscreen", "F11")) setFullscreen(true);
@@ -1238,10 +1376,16 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
         ImGui::EndMainMenuBar();
     }
 
-    if (openAbout) ImGui::OpenPopup("About surFami");
+    if (openAbout)
+    {
+        // the banner texture is created the first time the about box is opened
+        if (!bannerLoaded) bannerLoaded = loadBannerTexture(bannerTexture, 480, bannerWidth, bannerHeight);
+        ImGui::OpenPopup("About surFami");
+    }
     if (ImGui::BeginPopupModal("About surFami", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
-        ImGui::Text("surFami - SNES emulator - v1.0 - friol 2k23+");
+        if (bannerLoaded) ImGui::Image((void*)(intptr_t)bannerTexture, ImVec2((float)bannerWidth, (float)bannerHeight));
+        ImGui::Text("surFami - SNES emulator - v%s - friol 2k23+", g_surfamiVersion);
         ImGui::Separator();
         ImGui::Text("Dear ImGui %s", IMGUI_VERSION);
         if (ImGui::Button("Ok", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
@@ -1271,6 +1415,10 @@ void displayStatusBar()
             if (isStatusMsgVisible())
             {
                 ImGui::Text("%s", g_statusMsg.c_str());
+            }
+            else if (g_paused)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), "Paused (P to resume)");
             }
             else
             {
@@ -1443,7 +1591,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
     //GLuint screenRenderTexture;
     //prepareVRAMViewerTexture(screenRenderTexture, thePPU.getPPUResolutionX(), thePPU.getPPUResolutionY(), thePPU.getPPUFramebuffer());
     GLuint screenRenderTextureHires;
-    prepareVRAMViewerTexture(screenRenderTextureHires, thePPU.getPPUResolutionX()*2, thePPU.getPPUResolutionY()*2, thePPU.getHiresFramebuffer());
+    // texture big enough for the overscan frames (239 lines); the 224 lines frames use its top part
+    prepareVRAMViewerTexture(screenRenderTextureHires, thePPU.getPPUResolutionX()*2, thePPU.getPPUMaxResolutionY()*2, thePPU.getHiresFramebuffer());
 
     // 
     // main emu cycle
@@ -1627,6 +1776,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             g_showFullscreenFps = !g_showFullscreenFps;
         }
 
+        // P pauses/resumes the emulation (ignored while typing in a text field)
+        if (ImGui::IsKeyPressed(ImGuiKey_P, false) && !ImGui::GetIO().WantTextInput && !g_romBaseName.empty())
+        {
+            g_paused = !g_paused;
+        }
+
         // F1-F4 load a state, Shift+F1-F4 save it
         for (int slot = 1;slot <= g_numStateSlots;slot++)
         {
@@ -1701,7 +1856,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             // as many frames as fit in ~16ms, so that the UI stays responsive (the loop below stops on time)
             framesToRun = 60;
         }
-        else if (g_vsync && (emustatus == 1))
+        else if (g_vsync && (emustatus == 1) && !g_paused)
         {
             const double samplesPerFrame = theAudioSys.sampleRate / audioSystem::framesPerSecond;
             const double queuedFrames = theAudioSys.getQueuedFrames() / samplesPerFrame;
@@ -1729,32 +1884,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             framesToRun = (std::max)(0, (std::min)(3, framesToRun));
         }
 
-        for (int framesRun = 0;(emustatus == 1) && (framesRun < framesToRun);framesRun++)
+        for (int framesRun = 0;(emustatus == 1) && !g_paused && (framesRun < framesToRun);framesRun++)
         {
             if (g_noThrottle && (framesRun > 0) && (std::chrono::steady_clock::now() - loopTime > std::chrono::milliseconds(16))) break;
 
-            bool redraw = false;
-            int inst = 0;
-            while ((inst < audioSystem::apuStepsPerFrame*2)&&(emustatus==1))
-            //while ((redraw==false)&&(emustatus==1))
+            // one video frame, CPU, PPU and APU on the master clock (see frameRunner)
+            if (!g_frameRunner.runFrame(theCPU, theMMU, thePPU, theAPU, theAudioSys, totCPUCycles))
             {
-                int cycs= theCPU.stepOne();
-                if (cycs!=-1)
-                {
-                    totCPUCycles += cycs;
-                    redraw=thePPU.step(cycs,theMMU, theCPU);
-                }
-                else
-                {
-                    emustatus = 0;
-                }
-                inst += 1;
-
-                if ((inst % 2) == 0)
-                {
-                    theAPU.stepOne();
-                    theAPU.step(theAudioSys);
-                }
+                emustatus = 0;
             }
         }
 
@@ -1809,7 +1946,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
         std::chrono::duration<double, std::milli> work_time = t0 - t1;
         const float targetMsPerFrame = 1000.0f / audioSystem::framesPerSecond;
 
-        if (g_noThrottle)
+        if (g_noThrottle && !g_paused)
         {
             // no waiting at all
         }
@@ -1818,7 +1955,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             // SwapBuffers already waited for the refresh; this only avoids spinning if the driver ignores the swap interval
             if (work_time.count() < 2.0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        else if (emustatus == 1)
+        else if ((emustatus == 1) && !g_paused)
         {
             // pace the emulation on the audio clock: wait until the audio queue drops below a few frames of samples.
             // This keeps the APU/DSP ratio fixed (steady music tempo) and the audio latency low

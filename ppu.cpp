@@ -59,6 +59,7 @@ void ppu::powerOn()
 	cgaddsub = 0;
 	setini = 0;
 	mosaicReg = 0;
+	mosaicStartLine = 1;
 	memset(coldataColor, 0, sizeof(coldataColor));
 
 	for (int bg = 0;bg < 4;bg++)
@@ -91,6 +92,8 @@ void ppu::powerOn()
 	wobjlog = 0;
 
 	scanline = 0;
+	vblankStartScanline = 224;
+	visibleLines = 224;
 	internalCyclesCounter = 0;
 	hdmaStartedForThisLine = false;
 	writeBreakpoint = false;
@@ -150,6 +153,7 @@ void ppu::serialize(stateSerializer& s)
 	s.io(cgaddsub);
 	s.io(setini);
 	s.io(mosaicReg);
+	s.io(mosaicStartLine);
 	s.io(coldataColor);
 
 	s.io(bgTileMapBaseAddress);
@@ -179,6 +183,8 @@ void ppu::serialize(stateSerializer& s)
 
 	// timing and latches
 	s.io(scanline);
+	s.io(vblankStartScanline);
+	s.io(visibleLines);
 	s.io(internalCyclesCounter);
 	s.io(hdmaStartedForThisLine);
 	s.io(opvctFlipFlop);
@@ -1144,8 +1150,36 @@ void ppu::calcOffsetPerTileScroll(unsigned short int bg3word, unsigned short int
 	}
 }
 
+// vertical mosaic: the line of the BG to show at line, i.e. the first line of its mosaic block
+int ppu::getMosaicLine(int bgnum, int line)
+{
+	if (!isMosaicActive(bgnum) || (line < mosaicStartLine)) return line;
+	const int size = (mosaicReg >> 4) + 1;
+	return mosaicStartLine + ((line - mosaicStartLine) / size) * size;
+}
+
+// horizontal mosaic: every block of size pixels gets the first pixel of the block (blocks start at x=0)
+void ppu::applyHorizontalMosaic(int bgnum)
+{
+	if (!isMosaicActive(bgnum)) return;
+	const int size = (mosaicReg >> 4) + 1;
+
+	for (int x = 0;x < 256;x++)
+	{
+		const int src = x - (x % size);
+		if (src == x) continue;
+		memcpy(&bgColorAppo[bgnum][x * 4], &bgColorAppo[bgnum][src * 4], 4);
+		bgPriorityAppo[bgnum][x] = bgPriorityAppo[bgnum][src];
+		bgIsTransparentAppo[bgnum][x] = bgIsTransparentAppo[bgnum][src];
+	}
+}
+
 void ppu::renderBGScanline(int bgnum, int bpp, int scanlinenum)
 {
+	// mosaic is not emulated in the hi-res mode 5
+	const bool mosaic = ((bgMode & 0x07) != 0x05) && isMosaicActive(bgnum);
+	if (mosaic) scanlinenum = getMosaicLine(bgnum, scanlinenum);
+
 	int baseTileAddr = ((bgTileMapBaseAddress[bgnum] >> 2) << 10) & 0x7fff;
 
 	int bgSize = bgTileMapBaseAddress[bgnum] & 0x3;
@@ -1277,6 +1311,8 @@ void ppu::renderBGScanline(int bgnum, int bpp, int scanlinenum)
 			}
 		}
 	}
+
+	if (mosaic) applyHorizontalMosaic(bgnum);
 }
 
 
@@ -1381,14 +1417,7 @@ void ppu::renderSpritesScanline(int scanlinenum)
 							*pObjTranspAppo = false; 
 							*pObjPaletteAppo = (unsigned char)paletteNum;
 						}
-						else
-						{
-							if ((theEx >= 0) && (theEx < 256))
-							{
-								unsigned char* pObjPriAppo = &objPriorityAppo[theEx];
-								*pObjPriAppo = priority; 
-							}
-						}
+						// transparent pixels leave the pixel (and its priority) of the sprites below untouched
 					}
 				}
 			}
@@ -1497,7 +1526,8 @@ unsigned char ppu::getPixelForMode7(int x, int layer, bool priority)
 // windows and color math like for the other modes. Color 0 is transparent.
 void ppu::renderMode7Scanline(int scanlinenum)
 {
-	calculateMode7Starts(scanlinenum);
+	// vertical mosaic with the BG1 bit (scanline N renders the line N+1)
+	calculateMode7Starts(getMosaicLine(0, scanlinenum + 1) - 1);
 
 	const bool extBg = (setini & 0x40) != 0;
 
@@ -1539,6 +1569,9 @@ void ppu::renderMode7Scanline(int scanlinenum)
 			bgPriorityAppo[1][x] = (unsigned char)(colNum >> 7);
 		}
 	}
+
+	applyHorizontalMosaic(0);
+	if (extBg) applyHorizontalMosaic(1);
 }
 
 // returns true if x is inside the combined window area described by sel (4 bits: W1 invert, W1 enable, W2 invert, W2 enable)
@@ -1838,7 +1871,7 @@ void ppu::mixLayers(int scanlinenum, int screenMode)
 
 void ppu::renderScanline(int scanlinenum)
 {
-	if ((scanlinenum < 0) || (scanlinenum >= (int)(ppuResolutionY-1))) return;
+	if ((scanlinenum < 0) || (scanlinenum >= (int)ppuResolutionY)) return;
 
 	/*
 		7-2  SC Base Address in VRAM (in 1K-word steps, aka 2K-byte steps)
@@ -2148,15 +2181,22 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 
 	if (internalCyclesCounter >= cyclesPerScanline)
 	{
-		if (scanline<ppuResolutionY) renderScanline(scanline);
+		if (scanline < vblankStartScanline) renderScanline(scanline);
 		scanline += 1;
 		hdmaStartedForThisLine = false;
 		internalCyclesCounter %= cyclesPerScanline;
+
+		// overscan (SETINI bit 2) is checked at the end of the 224th line: the vblank starts at line 225 or 240
+		if (scanline == 224)
+		{
+			vblankStartScanline = (setini & 0x04) ? 239 : 224;
+		}
 
 		// NMI
 		if (scanline == vblankStartScanline)
 		{
 			// all the visible scanlines are rendered: this is the frame to show
+			visibleLines = vblankStartScanline;
 			memcpy(displayFramebufferHires, screenFramebufferHires, ppuResolutionX * 2 * ppuResolutionY * 2 * 4);
 
 			theMMU.setNMIFlag();
@@ -2173,6 +2213,7 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 		if (scanline >= totScanlines)
 		{
 			scanline = 0;
+			mosaicStartLine = 1;
 			theMMU.clearNMIFlag();
 			theMMU.resetHDMA(false);
 			frameEnded = true;

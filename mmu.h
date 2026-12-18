@@ -9,6 +9,7 @@
 #include <fstream>
 #include <vector>
 #include <algorithm>
+#include <functional>
 #include "ppu.h"
 #include "apu.h"
 #include "cpu5a22.h"
@@ -103,6 +104,25 @@ private:
 	bool m_read_ophct = false;
 	bool m_read_opvct = false;
 
+	// CPU timing: a CPU cycle is 6 master clocks, accesses to slow memory take 8 or 12 (see addAccessTime).
+	// extraMasterClocks collects the clocks beyond 6 of the current instruction, and those of its DMA transfers
+	bool fastRom = false; // MEMSEL (420Dh) bit 0: ROM at banks 80h-FFh accessed in 6 master clocks instead of 8
+	int extraMasterClocks = 0;
+	int accessCount = 0;      // memory accesses of the current instruction
+	bool accessTiming = true; // off while a DMA moves the data: the DMA time is added as a whole
+	void addAccessTime(unsigned int address);
+
+	// called before the CPU accesses the APU ports, with the master clocks elapsed in the current instruction:
+	// the APU is brought to that moment, so the CPU and the SPC700 see each other's port writes in the right order
+	std::function<void(int)> apuSync;
+	void syncAPUPorts(unsigned int address)
+	{
+		if (!apuSync) return;
+		const unsigned char bank = (unsigned char)(address >> 16);
+		const unsigned short int adr = address & 0xffff;
+		if (((bank & 0x40) == 0) && (adr >= 0x2140) && (adr < 0x2180)) apuSync(accessCount * 6 + extraMasterClocks);
+	}
+
 	// CPU data bus (MDR): last value read or written, returned when reading unmapped addresses
 	unsigned char cpuOpenBus = 0;
 	static bool isOpenBusAddress(unsigned short int adr);
@@ -116,6 +136,11 @@ public:
 	void setCPU(cpu5a22& theCPU) { pCPU = &theCPU; }
 	void write8(unsigned int address, unsigned char val);
 	unsigned char read8(unsigned int address);
+
+	// master clocks of an instruction = 6 * its CPU cycles + the extra ones collected from startInstructionTiming()
+	void startInstructionTiming() { extraMasterClocks = 0; accessCount = 0; }
+	int getExtraMasterClocks() { return extraMasterClocks; }
+	void setAPUSync(std::function<void(int)> sync) { apuSync = sync; }
 	unsigned char* getInternalRAMPtr() { return snesRAM; }
 	void hasSram(std::string& sramName, unsigned int sz)
 	{
@@ -139,6 +164,11 @@ public:
 	}
 
 	void setIrqTriggered() { irqTriggered = true; }
+
+	// V-only timer IRQ condition (V=VTIME): when it becomes true by a write to NMITIMEN/VTIME
+	// on the VTIME scanline, past H=0, the IRQ fires immediately (the PPU only checks it at H=0)
+	bool isVOnlyIRQConditionTrue() { return vIrqEnabled && !hIrqEnabled && (pPPU->getCurrentScanline() == (int)vIrqTimer); }
+	void checkVIRQEnabledMidScanline(bool wasActive);
 
 	void serialize(stateSerializer& s);
 
