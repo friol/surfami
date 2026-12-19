@@ -114,6 +114,15 @@ private:
 	bool accessTiming = true; // off while a DMA moves the data: the DMA time is added as a whole
 	void addAccessTime(unsigned int address);
 
+	// suspends the access timing for a scope: the reads/writes of (H)DMA are not CPU accesses
+	struct scopedNoAccessTiming
+	{
+		bool& flag;
+		const bool saved;
+		scopedNoAccessTiming(bool& f) : flag(f), saved(f) { flag = false; }
+		~scopedNoAccessTiming() { flag = saved; }
+	};
+
 	// called before the CPU accesses the APU ports, with the master clocks elapsed in the current instruction:
 	// the APU is brought to that moment, so the CPU and the SPC700 see each other's port writes in the right order
 	std::function<void(int)> apuSync;
@@ -159,6 +168,7 @@ public:
 	void setMasterClockSource(std::function<long long()> clockNow) { masterClockNow = clockNow; }
 	// the master clock of the current access: the base plus the clocks elapsed in the current instruction
 	int getElapsedInInstruction() { return accessCount * 6 + extraMasterClocks; }
+	int getAccessCount() { return accessCount; } // memory accesses of the current instruction (diagnostics)
 	unsigned char* getInternalRAMPtr() { return snesRAM; }
 	void hasSram(std::string& sramName, unsigned int sz)
 	{

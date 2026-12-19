@@ -107,6 +107,7 @@ private:
 		unsigned char& red, unsigned char& green, unsigned char& blue,
 		unsigned char objPalette);
 	void upskaleToHires(unsigned int scanlinenn);
+	void composeHiresLine(unsigned char* row, unsigned char* row2);
 
 	void resetAppoBuffers();
 	void resetAppoBuffersHires();
@@ -293,6 +294,9 @@ public:
 	{
 		return (bgMode & 0x07);
 	}
+
+	// the rendering registers in readable form (diagnostics, debugger)
+	std::string getStateSummary();
 
 	unsigned char m_stat78 = 0;
 

@@ -49,7 +49,7 @@
 
 #pragma comment(lib, "windowscodecs.lib")
 
-const  char* g_surfamiVersion = "1.1.0";
+const  char* g_surfamiVersion = "1.1.1";
 
 struct WGL_WindowData { HDC hDC; };
 
@@ -136,7 +136,67 @@ void captureMainWindowPlacement()
     }
 }
 
-// imgui.ini handler for the windows visibility and the main window placement
+// SNES joypad: the keyboard key of every button, configured in Settings > Controller and saved in imgui.ini
+// ([surFami][Controller] section, by key name). imgX/imgY: center of the button in controller.png (990x540)
+enum snesButton
+{
+    BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_L, BTN_R, BTN_START, BTN_SELECT, BTN_COUNT
+};
+
+struct snesButtonMapping
+{
+    const char* name;
+    ImGuiKey defaultKey;
+    ImGuiKey key;
+    float imgX, imgY;
+};
+
+static snesButtonMapping g_buttons[BTN_COUNT] =
+{
+    { "Up",     ImGuiKey_UpArrow,    ImGuiKey_UpArrow,    235, 268 },
+    { "Down",   ImGuiKey_DownArrow,  ImGuiKey_DownArrow,  235, 372 },
+    { "Left",   ImGuiKey_LeftArrow,  ImGuiKey_LeftArrow,  180, 320 },
+    { "Right",  ImGuiKey_RightArrow, ImGuiKey_RightArrow, 290, 320 },
+    { "A",      ImGuiKey_Z,          ImGuiKey_Z,          855, 318 },
+    { "B",      ImGuiKey_C,          ImGuiKey_C,          772, 388 },
+    { "X",      ImGuiKey_X,          ImGuiKey_X,          772, 250 },
+    { "Y",      ImGuiKey_V,          ImGuiKey_V,          690, 318 },
+    { "L",      ImGuiKey_A,          ImGuiKey_A,          242, 108 },
+    { "R",      ImGuiKey_S,          ImGuiKey_S,          760, 108 },
+    { "Start",  ImGuiKey_M,          ImGuiKey_M,          518, 348 },
+    { "Select", ImGuiKey_N,          ImGuiKey_N,          415, 348 },
+};
+
+static void setSnesButton(mmu& theMMU, int button, bool pressed)
+{
+    switch (button)
+    {
+        case BTN_UP: theMMU.pressUpKey(pressed); break;
+        case BTN_DOWN: theMMU.pressDownKey(pressed); break;
+        case BTN_LEFT: theMMU.pressLeftKey(pressed); break;
+        case BTN_RIGHT: theMMU.pressRightKey(pressed); break;
+        case BTN_A: theMMU.pressAKey(pressed); break;
+        case BTN_B: theMMU.pressBKey(pressed); break;
+        case BTN_X: theMMU.pressXKey(pressed); break;
+        case BTN_Y: theMMU.pressYKey(pressed); break;
+        case BTN_L: theMMU.pressLKey(pressed); break;
+        case BTN_R: theMMU.pressRKey(pressed); break;
+        case BTN_START: theMMU.pressStartKey(pressed); break;
+        case BTN_SELECT: theMMU.pressSelectKey(pressed); break;
+    }
+}
+
+// the keyboard key with that name (as given by ImGui::GetKeyName), ImGuiKey_None if there's none
+static ImGuiKey keyFromName(const char* name)
+{
+    for (int k = ImGuiKey_Tab;k <= ImGuiKey_KeypadEqual;k++)
+    {
+        if (strcmp(ImGui::GetKeyName((ImGuiKey)k), name) == 0) return (ImGuiKey)k;
+    }
+    return ImGuiKey_None;
+}
+
+// imgui.ini handler for the windows visibility, the main window placement and the controller keys
 void registerWindowsSettingsHandler()
 {
     ImGuiSettingsHandler handler;
@@ -146,6 +206,7 @@ void registerWindowsSettingsHandler()
     {
         if (strcmp(name, "Windows") == 0) return (void*)g_windows;
         if (strcmp(name, "MainWindow") == 0) return (void*)&g_iniMainWindow;
+        if (strcmp(name, "Controller") == 0) return (void*)g_buttons;
         return nullptr;
     };
     handler.ReadLineFn = [](ImGuiContext*, ImGuiSettingsHandler*, void* entry, const char* line)
@@ -171,6 +232,19 @@ void registerWindowsSettingsHandler()
             else if (sscanf_s(line, "Maximized=%d", &v) == 1) g_iniMainWindow.maximized = (v != 0);
             g_iniMainWindow.valid = (g_iniMainWindow.w > 0) && (g_iniMainWindow.h > 0);
         }
+        else if (entry == (void*)g_buttons)
+        {
+            // Button=KeyName; unknown names keep the default key
+            for (auto& b : g_buttons)
+            {
+                const size_t len = strlen(b.name);
+                if ((strncmp(line, b.name, len) == 0) && (line[len] == '='))
+                {
+                    const ImGuiKey k = keyFromName(line + len + 1);
+                    if (k != ImGuiKey_None) b.key = k;
+                }
+            }
+        }
     };
     handler.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* buf)
     {
@@ -178,6 +252,13 @@ void registerWindowsSettingsHandler()
         for (auto& w : g_windows)
         {
             buf->appendf("%s=%d\n", w.iniKey, w.visible ? 1 : 0);
+        }
+        buf->append("\n");
+
+        buf->appendf("[%s][Controller]\n", h->TypeName);
+        for (auto& b : g_buttons)
+        {
+            buf->appendf("%s=%s\n", b.name, ImGui::GetKeyName(b.key));
         }
         buf->append("\n");
 
@@ -1247,10 +1328,10 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
     }
 }
 
-bool loadBannerTexture(GLuint& texture, int targetWidth, int& outWidth, int& outHeight)
+// texture from a png embedded as RCDATA (about banner, controller picture): WIC decodes it and scales it to targetWidth
+bool loadResourceTexture(int resourceId, GLuint& texture, int targetWidth, int& outWidth, int& outHeight)
 {
-    // the banner png is embedded as RCDATA; WIC decodes it and scales it down to the display size
-    HRSRC hRes = FindResource(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDR_BANNER), RT_RCDATA);
+    HRSRC hRes = FindResource(GetModuleHandle(nullptr), MAKEINTRESOURCE(resourceId), RT_RCDATA);
     if (!hRes) return false;
     HGLOBAL hData = LoadResource(GetModuleHandle(nullptr), hRes);
     if (!hData) return false;
@@ -1310,6 +1391,132 @@ bool loadBannerTexture(GLuint& texture, int targetWidth, int& outWidth, int& out
     return ok;
 }
 
+// keys used by surFami itself: they can't be assigned to the joypad
+static const char* reservedKeyUse(ImGuiKey k)
+{
+    switch (k)
+    {
+        case ImGuiKey_P: return "pause";
+        case ImGuiKey_F1: case ImGuiKey_F2: case ImGuiKey_F3: case ImGuiKey_F4: return "save states";
+        case ImGuiKey_F9: return "fps counter";
+        case ImGuiKey_F11: return "fullscreen";
+        case ImGuiKey_Escape: return "exit fullscreen";
+        case ImGuiKey_Backslash: return "no throttle";
+        case ImGuiKey_1: case ImGuiKey_2: case ImGuiKey_3: case ImGuiKey_4: return "BG layers on/off";
+        default: return nullptr;
+    }
+}
+
+static bool g_showControllerWindow = false;
+
+// Settings > Controller: the SNES joypad picture with the key of every button. Clicking a button waits for a key
+// (Esc cancels); a key already used by another button is swapped with it
+void displayControllerWindow()
+{
+    static GLuint texture = 0;
+    static int texWidth = 0, texHeight = 0;
+    static bool loaded = false, triedLoading = false;
+    static int capturing = -1;      // button waiting for its key
+    static std::string message;
+
+    const float imgWidth = 660.0f;  // controller.png is 990x540
+    const float scale = imgWidth / 990.0f;
+    if (!triedLoading)
+    {
+        loaded = loadResourceTexture(IDR_CONTROLLER, texture, (int)imgWidth, texWidth, texHeight);
+        triedLoading = true;
+    }
+
+    if (!ImGui::Begin("Controller", &g_showControllerWindow, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse))
+    {
+        ImGui::End();
+        return;
+    }
+
+    // key capture
+    if (capturing >= 0)
+    {
+        for (int k = ImGuiKey_Tab;k <= ImGuiKey_KeypadEqual;k++)
+        {
+            const ImGuiKey key = (ImGuiKey)k;
+            if (!ImGui::IsKeyPressed(key, false)) continue;
+
+            if (key == ImGuiKey_Escape)
+            {
+                message = "";
+            }
+            else if (const char* use = reservedKeyUse(key))
+            {
+                message = std::string(ImGui::GetKeyName(key)) + " is used by surFami (" + use + ")";
+                break; // still waiting
+            }
+            else
+            {
+                // the button that had this key gets the old one of the button being set
+                for (auto& other : g_buttons) if (other.key == key) other.key = g_buttons[capturing].key;
+                g_buttons[capturing].key = key;
+                message = std::string(g_buttons[capturing].name) + " = " + ImGui::GetKeyName(key);
+                ImGui::MarkIniSettingsDirty();
+            }
+            capturing = -1;
+            break;
+        }
+    }
+
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    if (loaded) ImGui::Image((void*)(intptr_t)texture, ImVec2((float)texWidth, (float)texHeight));
+    else ImGui::Dummy(ImVec2(imgWidth, 540.0f * scale));
+    const ImVec2 afterImage = ImGui::GetCursorScreenPos();
+
+    // a label with the key on every button, clickable
+    ImDrawList* drawList = ImGui::GetWindowDrawList();
+    for (int b = 0;b < BTN_COUNT;b++)
+    {
+        std::string keyName = ImGui::GetKeyName(g_buttons[b].key);
+        const size_t arrow = keyName.find("Arrow");
+        if (arrow != std::string::npos) keyName.erase(arrow); // "UpArrow" -> "Up"
+        const std::string label = (capturing == b) ? "press a key" : keyName;
+
+        const ImVec2 textSize = ImGui::CalcTextSize(label.c_str());
+        const ImVec2 center(origin.x + g_buttons[b].imgX * scale, origin.y + g_buttons[b].imgY * scale);
+        const ImVec2 boxMin(center.x - textSize.x * 0.5f - 5.0f, center.y - textSize.y * 0.5f - 3.0f);
+        const ImVec2 boxMax(center.x + textSize.x * 0.5f + 5.0f, center.y + textSize.y * 0.5f + 3.0f);
+
+        ImGui::SetCursorScreenPos(boxMin);
+        ImGui::PushID(b);
+        if (ImGui::InvisibleButton("##key", ImVec2(boxMax.x - boxMin.x, boxMax.y - boxMin.y)))
+        {
+            capturing = b;
+            message = "";
+        }
+        const bool hovered = ImGui::IsItemHovered();
+        if (hovered && (capturing != b)) ImGui::SetTooltip("%s button: click, then press the key", g_buttons[b].name);
+        ImGui::PopID();
+
+        ImU32 boxColor = IM_COL32(25, 30, 45, 235), textColor = IM_COL32(255, 255, 255, 255);
+        if (capturing == b) { boxColor = IM_COL32(255, 205, 0, 255); textColor = IM_COL32(0, 0, 0, 255); }
+        else if (hovered) boxColor = IM_COL32(40, 110, 200, 255);
+        drawList->AddRectFilled(boxMin, boxMax, boxColor, 4.0f);
+        drawList->AddText(ImVec2(center.x - textSize.x * 0.5f, center.y - textSize.y * 0.5f), textColor, label.c_str());
+    }
+
+    ImGui::SetCursorScreenPos(afterImage);
+    ImGui::TextDisabled("Click a button on the controller, then press the key to assign (Esc cancels).");
+    if (!message.empty()) ImGui::Text("%s", message.c_str());
+    if (ImGui::Button("Reset to defaults"))
+    {
+        for (auto& b : g_buttons) b.key = b.defaultKey;
+        capturing = -1;
+        message = "default keys restored";
+        ImGui::MarkIniSettingsDirty();
+    }
+
+    ImGui::End();
+
+    // closing the window cancels a pending capture
+    if (!g_showControllerWindow) capturing = -1;
+}
+
 void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC700& theDebuggerSPC, ImGui::FileBrowser& fileDialog, bool& isMusicOn)
 {
     static GLuint bannerTexture = 0;
@@ -1362,6 +1569,8 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
 
             ImGui::MenuItem("No throttle", "hold \\", &g_noThrottleChecked);
             ImGui::MenuItem("Pause", "P", &g_paused, !g_romBaseName.empty());
+            ImGui::Separator();
+            if (ImGui::MenuItem("Controller...")) g_showControllerWindow = true;
 
             ImGui::Separator();
             if (ImGui::MenuItem("Fullscreen", "F11")) setFullscreen(true);
@@ -1390,7 +1599,7 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
     if (openAbout)
     {
         // the banner texture is created the first time the about box is opened
-        if (!bannerLoaded) bannerLoaded = loadBannerTexture(bannerTexture, 480, bannerWidth, bannerHeight);
+        if (!bannerLoaded) bannerLoaded = loadResourceTexture(IDR_BANNER, bannerTexture, 480, bannerWidth, bannerHeight);
         ImGui::OpenPopup("About surFami");
     }
     if (ImGui::BeginPopupModal("About surFami", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
@@ -1655,116 +1864,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             }
         }
 
+        // SNES joypad: the keys configured in Settings > Controller, only while the TV window has the focus
+        // (a button held when the focus goes elsewhere is released)
+        for (int b = 0;b < BTN_COUNT;b++)
+        {
+            setSnesButton(theMMU, b, isTVWindowFocused && ImGui::IsKeyDown(g_buttons[b].key));
+        }
+
         if (isTVWindowFocused)
         {
-            if (ImGui::IsKeyPressed(ImGuiKey_N))
-            {
-                theMMU.pressSelectKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_N))
-            {
-                theMMU.pressSelectKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_M))
-            {
-                theMMU.pressStartKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_M))
-            {
-                theMMU.pressStartKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow))
-            {
-                theMMU.pressRightKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_RightArrow))
-            {
-                theMMU.pressRightKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow))
-            {
-                theMMU.pressLeftKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_LeftArrow))
-            {
-                theMMU.pressLeftKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow))
-            {
-                theMMU.pressUpKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_UpArrow))
-            {
-                theMMU.pressUpKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_DownArrow))
-            {
-                theMMU.pressDownKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_DownArrow))
-            {
-                theMMU.pressDownKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_Z))
-            {
-                theMMU.pressAKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_Z))
-            {
-                theMMU.pressAKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_X))
-            {
-                theMMU.pressXKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_X))
-            {
-                theMMU.pressXKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_C))
-            {
-                theMMU.pressBKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_C))
-            {
-                theMMU.pressBKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_V))
-            {
-                theMMU.pressYKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_V))
-            {
-                theMMU.pressYKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_A))
-            {
-                theMMU.pressLKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_A))
-            {
-                theMMU.pressLKey(false);
-            }
-
-            if (ImGui::IsKeyPressed(ImGuiKey_S))
-            {
-                theMMU.pressRKey(true);
-            }
-            else if (ImGui::IsKeyReleased(ImGuiKey_S))
-            {
-                theMMU.pressRKey(false);
-            }
-
             if (ImGui::IsKeyPressed(ImGuiKey_1)) thePPU.toggleBgActive(0);
             if (ImGui::IsKeyPressed(ImGuiKey_2)) thePPU.toggleBgActive(1);
             if (ImGui::IsKeyPressed(ImGuiKey_3)) thePPU.toggleBgActive(2);
@@ -1826,6 +1934,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             if (g_windows[WND_SPC_REGISTERS].visible) displaySPCRegistersWindow(theAPU);
             if (g_windows[WND_PALETTE].visible) displayPaletteWindow(thePPU);
             if (g_windows[WND_LOG].visible) displayLogWindow();
+            if (g_showControllerWindow) displayControllerWindow();
             //displayVRAMViewerWindow(vramRenderTexture, thePPU.getVRAMViewerXsize(), thePPU.getVRAMViewerYsize(), thePPU.getVRAMViewerBitmap(),thePPU);
         }
         if (emustatus == -1)

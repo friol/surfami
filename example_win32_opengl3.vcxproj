@@ -286,6 +286,7 @@
   <ItemGroup>
     <Image Include="surfami.ico" />
     <Image Include="surFami.banner.png" />
+    <Image Include="controller.png" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -197,6 +197,28 @@ void ppu::serialize(stateSerializer& s)
 	s.io(stat77TimeOver);
 }
 
+std::string ppu::getStateSummary()
+{
+	char buf[1024];
+	std::string s;
+	snprintf(buf, sizeof(buf), "INIDISP=%02x BGMODE=%02x (mode %d) SETINI=%02x OBSEL=%02x MOSAIC=%02x\n", iniDisp, bgMode, bgMode & 7, setini, obSel, mosaicReg);
+	s += buf;
+	snprintf(buf, sizeof(buf), "TM=%02x TS=%02x TMW=%02x TSW=%02x W12SEL=%02x W34SEL=%02x WOBJSEL=%02x WBGLOG=%02x WOBJLOG=%02x W1=%d-%d W2=%d-%d\n",
+		mainScreenDesignation, subScreenDesignation, windowTMW, windowTSW, w12sel, w34sel, wobjsel, wbglog, wobjlog,
+		windowxpos[0][0], windowxpos[0][1], windowxpos[1][0], windowxpos[1][1]);
+	s += buf;
+	snprintf(buf, sizeof(buf), "CGWSEL=%02x CGADSUB=%02x COLDATA=%02x,%02x,%02x BG12NBA/34NBA=%04x\n", cgwSel, cgaddsub, coldataColor[0], coldataColor[1], coldataColor[2], bgTileBaseAddress);
+	s += buf;
+	for (int bg = 0;bg < 4;bg++)
+	{
+		snprintf(buf, sizeof(buf), "BG%d SC=%02x (map %04x, size %d) chars %04x scroll %d,%d %s\n", bg + 1, bgTileMapBaseAddress[bg],
+			((bgTileMapBaseAddress[bg] >> 2) << 10) & 0x7fff, bgTileMapBaseAddress[bg] & 3, ((bgTileBaseAddress >> (4 * bg)) & 0x0f) * 0x1000,
+			bgScrollX[bg] & 0x3ff, bgScrollY[bg] & 0x3ff, isBgActive[bg] ? "" : "(hidden by the user)");
+		s += buf;
+	}
+	return s;
+}
+
 void ppu::writeM7HOFS(unsigned char val)
 {
 	m7matrix[6] = ((val << 8) | m7prev) & 0x1fff;
@@ -1277,8 +1299,11 @@ void ppu::renderBGScanline(int bgnum, int bpp, int scanlinenum)
 		{
 			if ((bgMode & 0x07) == 0x05)
 			{
-				renderTileScanline(bpp, (x * 16) - (xscroll % tileDim), yscroll, tileNum, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-				renderTileScanline(bpp, ((x * 16) + 8) - (xscroll % tileDim), yscroll, (tileNum + 1) & 0x3ff, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
+				// hi-res: a 8x8 tile is 16 pixels wide, tile N on the left and N+1 on the right (swapped when flipped)
+				const int leftTile = xflip ? ((tileNum + 1) & 0x3ff) : tileNum;
+				const int rightTile = xflip ? tileNum : ((tileNum + 1) & 0x3ff);
+				renderTileScanline(bpp, (x * 16) - (xscroll % tileDim), yscroll, leftTile, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
+				renderTileScanline(bpp, ((x * 16) + 8) - (xscroll % tileDim), yscroll, rightTile, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
 			}
 			else
 			{
@@ -1877,6 +1902,41 @@ void ppu::mixLayers(int scanlinenum, int screenMode)
 	}
 }
 
+// mode 5: composes a 512 pixel line from the hi-res BG buffers and the sprites (256 wide, each pixel twice) with the
+// mode 5 priorities, into row (and also into row2 if given: non interlaced lines fill two framebuffer rows)
+void ppu::composeHiresLine(unsigned char* row, unsigned char* row2)
+{
+	unsigned int backdropColor = (((int)(cgram[1] & 0x7f)) << 8) | cgram[0];
+	const unsigned char backdrop[3] = { (unsigned char)((backdropColor & 0x1f) << 3), (unsigned char)(((backdropColor >> 5) & 0x1f) << 3), (unsigned char)(((backdropColor >> 10) & 0x1f) << 3) };
+
+	for (int x = 0;x < 512;x++)
+	{
+		const int ox = x >> 1;
+		int finalCol = -1;
+
+		if (objPriorityAppo[ox] == 3 && (!objIsTransparentAppo[ox])) finalCol = 4;
+		else if ((bgPriorityAppoHires[0][x] == 1) && (!bgIsTransparentAppoHires[0][x])) finalCol = 0;
+		else if (objPriorityAppo[ox] == 2 && (!objIsTransparentAppo[ox])) finalCol = 4;
+		else if ((bgPriorityAppoHires[1][x] == 1) && (!bgIsTransparentAppoHires[1][x])) finalCol = 1;
+		else if (objPriorityAppo[ox] == 1 && (!objIsTransparentAppo[ox])) finalCol = 4;
+		else if ((bgPriorityAppoHires[0][x] == 0) && (!bgIsTransparentAppoHires[0][x])) finalCol = 0;
+		else if (objPriorityAppo[ox] == 0 && (!objIsTransparentAppo[ox])) finalCol = 4;
+		else if ((bgPriorityAppoHires[1][x] == 0) && (!bgIsTransparentAppoHires[1][x])) finalCol = 1;
+
+		const unsigned char* src = backdrop;
+		if (finalCol == 4) src = &objColorAppo[ox * 4];
+		else if (finalCol >= 0) src = &bgColorAppoHires[finalCol][x * 4];
+
+		unsigned char* p = &row[x * 4];
+		p[0] = src[0]; p[1] = src[1]; p[2] = src[2]; p[3] = 0xff;
+		if (row2)
+		{
+			unsigned char* p2 = &row2[x * 4];
+			p2[0] = src[0]; p2[1] = src[1]; p2[2] = src[2]; p2[3] = 0xff;
+		}
+	}
+}
+
 void ppu::renderScanline(int scanlinenum)
 {
 	if ((scanlinenum < 0) || (scanlinenum >= (int)ppuResolutionY)) return;
@@ -1979,146 +2039,31 @@ void ppu::renderScanline(int scanlinenum)
 	}
 	else if (screenMode == 0x05)
 	{
+		// hi-res: 512 pixels per line, BG1 4bpp and BG2 2bpp. With interlace (SETINI bit 0) the two framebuffer rows of
+		// the line show two different BG lines, otherwise the same line on both
 		resetAppoBuffersHires();
 
-		if ((mainScreenDesignation & 0x10) || (subScreenDesignation & 0x10))
+		if (mainScreenDesignation & 0x10) renderSpritesScanline(scanlinenum);
+
+		const bool bg1 = (mainScreenDesignation & 0x01) && isBgActive[0];
+		const bool bg2 = (mainScreenDesignation & 0x02) && isBgActive[1];
+		unsigned char* row0 = &screenFramebufferHires[(scanlinenum * 2) * ppuResolutionX * 2 * 4];
+		unsigned char* row1 = row0 + (ppuResolutionX * 2 * 4);
+
+		if (setini & 0x01)
 		{
-			renderSpritesScanline(scanlinenum);
+			for (int field = 0;field < 2;field++)
+			{
+				if (bg1) renderBGScanline(0, 4, ((scanlinenum + 1) * 2) + field);
+				if (bg2) renderBGScanline(1, 2, ((scanlinenum + 1) * 2) + field);
+				composeHiresLine(field ? row1 : row0, nullptr);
+			}
 		}
-
-		if (((mainScreenDesignation & 0x1f) & (1 << 0)) > 0)
+		else
 		{
-			if (setini & 0x01)
-			{
-				renderBGScanline(0, 4, (scanlinenum + 1) * 2);
-				if (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0) renderBGScanline(1, 2, (scanlinenum + 1) * 2);
-				unsigned char* pfbuf = &screenFramebufferHires[(scanlinenum * 2) * ppuResolutionX * 2 * 4];
-				for (int x = 0;x < 512;x++)
-				{
-					int finalCol = -1;
-
-					if (objPriorityAppo[x >> 1] == 3 && (!objIsTransparentAppo[x >> 1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[0][x] == 1) && (!bgIsTransparentAppoHires[0][x])) finalCol = 0;
-					else if (objPriorityAppo[x >> 1] == 2 && (!objIsTransparentAppo[x >> 1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[1][x] == 1) && (!bgIsTransparentAppoHires[1][x])) finalCol = 1;
-					else if (objPriorityAppo[x >> 1] == 1 && (!objIsTransparentAppo[x >> 1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[0][x] == 0) && (!bgIsTransparentAppoHires[0][x])) finalCol = 0;
-					else if (objPriorityAppo[x >> 1] == 0 && (!objIsTransparentAppo[x >> 1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[1][x] == 0) && (!bgIsTransparentAppoHires[1][x])) finalCol = 1;
-
-					if (finalCol == -1)
-					{
-						unsigned int backdropColor = (((int)(cgram[1] & 0x7f)) << 8) | cgram[0];
-						unsigned char red = backdropColor & 0x1f; red <<= 3;
-						unsigned char green = (backdropColor >> 5) & 0x1f; green <<= 3;
-						unsigned char blue = (backdropColor >> 10) & 0x1f; blue <<= 3;
-						*pfbuf = red; pfbuf++;
-						*pfbuf = green; pfbuf++;
-						*pfbuf = blue; pfbuf++;
-						*pfbuf = 0xff; pfbuf++;
-					}
-					else if (finalCol < 4)
-					{
-						*pfbuf = bgColorAppoHires[finalCol][(x * 4) + 0]; pfbuf++;
-						*pfbuf = bgColorAppoHires[finalCol][(x * 4) + 1]; pfbuf++;
-						*pfbuf = bgColorAppoHires[finalCol][(x * 4) + 2]; pfbuf++;
-						*pfbuf = 0xff; pfbuf++;
-					}
-					else if (finalCol == 4)
-					{
-						*pfbuf = objColorAppo[((x >> 1) * 4) + 0]; pfbuf++;
-						*pfbuf = objColorAppo[((x >> 1) * 4) + 1]; pfbuf++;
-						*pfbuf = objColorAppo[((x >> 1) * 4) + 2]; pfbuf++;
-						*pfbuf = 0xff; pfbuf++;
-					}
-				}
-
-				renderBGScanline(0, 4, ((scanlinenum + 1) * 2) + 1);
-				if (((mainScreenDesignation & 0x1f) & (1 << 1)) > 0) renderBGScanline(1, 2, ((scanlinenum + 1) * 2) + 1);
-				for (int x = 0;x < 512;x++)
-				{
-					int finalCol = -1;
-
-					if (objPriorityAppo[x >> 1] == 3 && (!objIsTransparentAppo[x >> 1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[0][x] == 1) && (!bgIsTransparentAppoHires[0][x])) finalCol = 0;
-					else if (objPriorityAppo[x >> 1] == 2 && (!objIsTransparentAppo[x >> 1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[1][x] == 1) && (!bgIsTransparentAppoHires[1][x])) finalCol = 1;
-					else if (objPriorityAppo[x >> 1] == 1 && (!objIsTransparentAppo[x >> 1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[0][x] == 0) && (!bgIsTransparentAppoHires[0][x])) finalCol = 0;
-					else if (objPriorityAppo[x >> 1] == 0 && (!objIsTransparentAppo[x >> 1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[1][x] == 0) && (!bgIsTransparentAppoHires[1][x])) finalCol = 1;
-
-					if (finalCol == -1)
-					{
-						unsigned int backdropColor = (((int)(cgram[1] & 0x7f)) << 8) | cgram[0];
-						unsigned char red = backdropColor & 0x1f; red <<= 3;
-						unsigned char green = (backdropColor >> 5) & 0x1f; green <<= 3;
-						unsigned char blue = (backdropColor >> 10) & 0x1f; blue <<= 3;
-						*pfbuf = red; pfbuf++;
-						*pfbuf = green; pfbuf++;
-						*pfbuf = blue; pfbuf++;
-						*pfbuf = 0xff; pfbuf++;
-					}
-					else if (finalCol < 4)
-					{
-						*pfbuf = bgColorAppoHires[finalCol][(x * 4) + 0]; pfbuf++;
-						*pfbuf = bgColorAppoHires[finalCol][(x * 4) + 1]; pfbuf++;
-						*pfbuf = bgColorAppoHires[finalCol][(x * 4) + 2]; pfbuf++;
-						*pfbuf = 0xff; pfbuf++;
-					}
-					else if (finalCol == 4)
-					{
-						*pfbuf = objColorAppo[((x >> 1) * 4) + 0]; pfbuf++;
-						*pfbuf = objColorAppo[((x >> 1) * 4) + 1]; pfbuf++;
-						*pfbuf = objColorAppo[((x >> 1) * 4) + 2]; pfbuf++;
-						*pfbuf = 0xff; pfbuf++;
-					}
-				}
-			}
-			else
-			{
-				renderBGScanline(0, 4, (scanlinenum + 1));
-				unsigned char* pfbuf = &screenFramebufferHires[(scanlinenum*2) * ppuResolutionX * 2 * 4];
-				for (int x = 0;x < 512;x++)
-				{
-					int finalCol = -1;
-
-					if (objPriorityAppo[x>>1] == 3 && (!objIsTransparentAppo[x>>1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[0][x] == 1) && (!bgIsTransparentAppoHires[0][x])) finalCol = 0;
-					else if (objPriorityAppo[x>>1] == 2 && (!objIsTransparentAppo[x>>1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[1][x] == 1) && (!bgIsTransparentAppoHires[1][x])) finalCol = 1;
-					else if (objPriorityAppo[x>>1] == 1 && (!objIsTransparentAppo[x>>1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[0][x] == 0) && (!bgIsTransparentAppoHires[0][x])) finalCol = 0;
-					else if (objPriorityAppo[x>>1] == 0 && (!objIsTransparentAppo[x>>1])) finalCol = 4;
-					else if ((bgPriorityAppoHires[1][x] == 0) && (!bgIsTransparentAppoHires[1][x])) finalCol = 1;
-
-					if (finalCol == -1)
-					{
-						unsigned int backdropColor = (((int)(cgram[1] & 0x7f)) << 8) | cgram[0];
-						unsigned char red = backdropColor & 0x1f; red <<= 3;
-						unsigned char green = (backdropColor >> 5) & 0x1f; green <<= 3;
-						unsigned char blue = (backdropColor >> 10) & 0x1f; blue <<= 3;
-						*pfbuf = red; pfbuf++;
-						*pfbuf = green; pfbuf++;
-						*pfbuf = blue; pfbuf++;
-						*pfbuf = 0xff; pfbuf++;
-					}
-					else if (finalCol < 4)
-					{
-						*pfbuf = bgColorAppoHires[finalCol][(x * 4) + 0]; *(pfbuf + (ppuResolutionX * 2 * 4)) = bgColorAppoHires[finalCol][(x * 4) + 0]; pfbuf++;
-						*pfbuf = bgColorAppoHires[finalCol][(x * 4) + 1]; *(pfbuf + (ppuResolutionX * 2 * 4)) = bgColorAppoHires[finalCol][(x * 4) + 1]; pfbuf++;
-						*pfbuf = bgColorAppoHires[finalCol][(x * 4) + 2]; *(pfbuf + (ppuResolutionX * 2 * 4)) = bgColorAppoHires[finalCol][(x * 4) + 2]; pfbuf++;
-						*pfbuf = 0xff; *(pfbuf + (ppuResolutionX * 2 * 4)) = 0xff; pfbuf++;
-					}
-					else if (finalCol == 4)
-					{
-						*pfbuf = objColorAppo[((x>>1) * 4) + 0]; pfbuf++;
-						*pfbuf = objColorAppo[((x>>1) * 4) + 1]; pfbuf++;
-						*pfbuf = objColorAppo[((x>>1) * 4) + 2]; pfbuf++;
-						*pfbuf = 0xff; pfbuf++;
-					}
-				}
-			}
+			if (bg1) renderBGScanline(0, 4, scanlinenum + 1);
+			if (bg2) renderBGScanline(1, 2, scanlinenum + 1);
+			composeHiresLine(row0, row1);
 		}
 	}
 	else if (screenMode == 0x07)

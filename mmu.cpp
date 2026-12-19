@@ -257,6 +257,8 @@ void mmu::DMAstart(unsigned char val)
 void mmu::resetHDMA(bool midFrame)
 {
 	midFrame = midFrame;
+	// the table reads are not CPU accesses (HDMA time is not charged to the CPU yet)
+	scopedNoAccessTiming noTiming(accessTiming);
 
 	bool hdmaEnabled = false;
 	for (int i = 0; i < 8; i++) 
@@ -322,6 +324,9 @@ void mmu::dma_transferByte(unsigned short int aAdr, unsigned char aBank, unsigne
 
 void mmu::executeHDMA()
 {
+	// the transfers are not CPU accesses (HDMA time is not charged to the CPU yet)
+	scopedNoAccessTiming noTiming(accessTiming);
+
 	const int bAdrOffsets[8][4] = {
 	  {0, 0, 0, 0},
 	  {0, 1, 0, 1},

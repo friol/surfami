@@ -13,6 +13,7 @@
     { "name": "contra3",          "rom": "Contra III - The Alien Wars (U) [!].smc",         "note": "mode 7" },
     { "name": "super-metroid",    "rom": "Super Metroid.7z|Super Metroid (JU) [!].smc",                                "note": "HDMA effects" },
     { "name": "secret-of-mana",   "rom": "Secret of Mana (E) (V1.1) [!].smc",               "note": "hi-res text" },
+    { "name": "seiken-densetsu-2", "rom": "Seiken Densetsu 2 (J).smc",                     "note": "mode 5 hi-res text and windows" },
     { "name": "chrono-trigger",   "rom": "Chrono Trigger.7z|Chrono Trigger (U) [!].smc",                               "note": "HiROM, FastROM" },
     { "name": "mario-allstars",   "rom": "Super Mario All-Stars (E).sfc",                   "note": "SRAM" },
     { "name": "nu-demo",          "rom": "nu-by-elix.zip",                                  "note": "PAL demo synced to music" },

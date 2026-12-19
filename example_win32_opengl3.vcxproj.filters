@@ -149,5 +149,8 @@
     <Image Include="surFami.banner.png">
       <Filter>sources</Filter>
     </Image>
+    <Image Include="controller.png">
+      <Filter>sources</Filter>
+    </Image>
   </ItemGroup>
 </Project>

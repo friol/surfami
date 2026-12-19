@@ -120,11 +120,22 @@ public:
 		return ok;
 	}
 
-	// tests only: one instruction already executed by the caller
+	// tests only: one instruction already executed by the caller. The first call installs the same APU port sync and
+	// coprocessor clock as runFrame, so stepping one instruction at a time behaves exactly like runFrame
 	bool advanceForTest(int masterClocks, cpu5a22& theCPU, mmu& theMMU, ppu& thePPU, apu& theAPU, audioSystem& theAudioSys)
 	{
+		if (!testSyncInstalled)
+		{
+			theMMU.setAPUSync([&](int elapsedInInstruction) { syncAPU(cpuClock + elapsedInInstruction, theAPU, theAudioSys); });
+			theMMU.setMasterClockSource([&]() { return cpuClock + theMMU.getElapsedInInstruction(); });
+			testSyncInstalled = true;
+		}
 		return advanceInstruction(masterClocks, theCPU, theMMU, thePPU, theAPU, theAudioSys);
 	}
+
+private:
+	bool testSyncInstalled = false;
+public:
 };
 
 #endif

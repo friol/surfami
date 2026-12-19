@@ -255,6 +255,42 @@ int main(int argc, char** argv)
 	// diagnostics (not used by run_tests.ps1):
 	// SURFAMI_PROFILE=n      most executed CPU addresses in the first n frames (SURFAMI_PROFILE_SPC=1: SPC700 addresses)
 	// SURFAMI_TRACE=addr     last 64 instructions executed before the CPU reaches addr (hex, bank included)
+	// SURFAMI_ACCESSCHECK=n: for n frames, the opcodes whose memory accesses exceed their cycles (impossible on the
+	// hardware: too many emulated accesses, or too few cycles)
+	if (getenv("SURFAMI_ACCESSCHECK"))
+	{
+		const int checkFrames = atoi(getenv("SURFAMI_ACCESSCHECK"));
+		struct opStats { long long count = 0, over = 0; int maxOver = 0; int exampleCycles = 0, exampleAccesses = 0; unsigned char mFlag = 0, xFlag = 0; unsigned int examplePC = 0; };
+		std::vector<opStats> stats(256);
+		frameRunner checker;
+		int frame = 0;
+		while (frame < checkFrames)
+		{
+			const unsigned int pc = (theCPU.getPB() << 16) | theCPU.getPC();
+			const unsigned char op = peek(theMMU, pc);
+			const unsigned char p = theCPU.getP();
+			theMMU.startInstructionTiming();
+			const int cycs = theCPU.stepOne();
+			if (cycs == -1) { printf("CPU stopped at %06x\n", pc); return 1; }
+			const int accesses = theMMU.getAccessCount();
+			opStats& s = stats[op];
+			s.count++;
+			if (accesses > cycs)
+			{
+				s.over++;
+				if (accesses - cycs > s.maxOver) { s.maxOver = accesses - cycs; s.exampleCycles = cycs; s.exampleAccesses = accesses; s.mFlag = (p >> 5) & 1; s.xFlag = (p >> 4) & 1; s.examplePC = pc; }
+			}
+			if (checker.advanceForTest(cycs * 6 + theMMU.getExtraMasterClocks(), theCPU, theMMU, thePPU, theAPU, theAudioSys)) frame++;
+		}
+		for (int op = 0; op < 256; op++)
+		{
+			const opStats& s = stats[op];
+			if (s.over) printf("opcode %02x: %lld of %lld executions with more accesses than cycles (e.g. %d cycles, %d accesses, M=%d X=%d, at %06x)\n",
+				op, s.over, s.count, s.exampleCycles, s.exampleAccesses, s.mFlag, s.xFlag, s.examplePC);
+		}
+		return 0;
+	}
+
 	if (getenv("SURFAMI_PROFILE") || getenv("SURFAMI_TRACE"))
 	{
 		for (auto& l : log) printf("load: %s\n", l.c_str());
@@ -308,6 +344,9 @@ int main(int argc, char** argv)
 			firstCheckpoint = false;
 		}
 	}
+
+	// SURFAMI_PPUDUMP=1: the PPU registers at the end of the run
+	if (getenv("SURFAMI_PPUDUMP")) printf("%s", thePPU.getStateSummary().c_str());
 
 	json << "\n  ],\n  \"error\": \"" << error << "\"\n}\n";
 	std::ofstream(outDir + "/result.json") << json.str();

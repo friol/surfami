@@ -559,6 +559,10 @@ int cpu5a22::doSBC(unsigned int addr)
 
 int cpu5a22::stepOne()
 {
+	// an interrupt taken before the instruction: 8 cycles (2 internal, PB/PC/P pushed, vector read), added to the
+	// cycles of the instruction. The memory accesses also go through the mmu, which adds the slow memory time
+	int interruptCycles = 0;
+
 	if (skipInterruptPoll)
 	{
 		// the previous instruction started a DMA: interrupts are checked from the next one (see delayInterruptsAfterDMA)
@@ -585,6 +589,7 @@ int cpu5a22::stepOne()
 		regP.setDecimal(0);
 		regPB = 0x00;
 		nmiRequested = false;
+		interruptCycles = 8;
 	}
 	else if (irqRequested)
 	{
@@ -609,6 +614,7 @@ int cpu5a22::stepOne()
 			regP.setDecimal(0);
 			regPB = 0x00;
 			irqRequested = false;
+			interruptCycles = 8;
 		}
 	}
 
@@ -1103,7 +1109,8 @@ int cpu5a22::stepOne()
 			}
 
 			regPC += 3;
-			cycles = 4+cycAdder; // TODO pageboundary
+			if (pageBoundaryCrossed()) cycAdder += 1;
+			cycles = 4+cycAdder;
 			break;
 		}
 		case 0xe8:
@@ -1348,13 +1355,15 @@ int cpu5a22::stepOne()
 			if (regP.getAccuMemSize())
 			{
 				unsigned int addr = getImmediateAddress8();
-				cycles = doADC(addr);
+				doADC(addr);
+				cycles = memoryCycles(2, false, false);
 				regPC += 2;
 			}
 			else
 			{
 				unsigned int addr = getImmediateAddress16();
-				cycles = doADC(addr);
+				doADC(addr);
+				cycles = memoryCycles(2, false, false);
 				regPC += 3;
 			}
 
@@ -1720,7 +1729,7 @@ int cpu5a22::stepOne()
 			}
 
 			regPC += 3;
-			cycles = 7 + cycAdder; // TODO + pageBoundaryCrossed()
+			cycles = 7 + cycAdder; // read-modify-write: the indexing cycle is always there, no page crossing penalty
 			break;
 		}
 		case 0xd6:
@@ -1878,7 +1887,6 @@ int cpu5a22::stepOne()
 		{
 			// CMP absolute,X
 			int addr = getAbsoluteAddress16IndexedX();
-			int cycAdder = 0;
 
 			if (regP.getAccuMemSize())
 			{
@@ -1900,7 +1908,7 @@ int cpu5a22::stepOne()
 			}
 
 			regPC += 3;
-			cycles = 4 + cycAdder; // TODO: check pageboundarycrossed
+			cycles = memoryCycles(4, false, true);
 			break;
 		}
 		case 0x44:
@@ -2024,14 +2032,14 @@ int cpu5a22::stepOne()
 			}
 
 			regPC += 3;
-			cycles = 4+cycAdder; // TODO check page boundary
+			if (pageBoundaryCrossed()) cycAdder += 1;
+			cycles = 4+cycAdder;
 			break;
 		}
 		case 0xd9:
 		{
 			// CMP addr,Y
 			int addr = getAbsoluteAddress16IndexedY();
-			int cycAdder = 0;
 
 			if (regP.getAccuMemSize())
 			{
@@ -2053,7 +2061,7 @@ int cpu5a22::stepOne()
 			}
 
 			regPC += 3;
-			cycles = 4 + cycAdder; // TODO: check pageboundarycrossed
+			cycles = memoryCycles(4, false, true);
 			break;
 		}
 		case 0x74:
@@ -2192,12 +2200,14 @@ int cpu5a22::stepOne()
 			if (regP.getAccuMemSize())
 			{
 				addr = getImmediateAddress8();
-				cycles=doSBC(addr);
+				doSBC(addr);
+				cycles = memoryCycles(2, false, false);
 			}
 			else
 			{
 				addr = getImmediateAddress16();
-				cycles = doSBC(addr);
+				doSBC(addr);
+				cycles = memoryCycles(2, false, false);
 				pcAdder += 1;
 			}
 
@@ -3076,7 +3086,8 @@ int cpu5a22::stepOne()
 			}
 
 			regPC += 3;
-			cycles = 4 + cycAdder; // TODO pagecross
+			if (pageBoundaryCrossed()) cycAdder += 1;
+			cycles = 4 + cycAdder;
 			break;
 		}
 		case 0xc0:
@@ -3300,7 +3311,8 @@ int cpu5a22::stepOne()
 			}
 
 			regPC += 3;
-			cycles = 4 + cycAdder; // TODO check p.boundary
+			if (pageBoundaryCrossed()) cycAdder += 1;
+			cycles = 4 + cycAdder;
 			break;
 		}
 		case 0xda:
@@ -3750,7 +3762,8 @@ int cpu5a22::stepOne()
 		{
 			// ADC (SR,S),Y
 			unsigned int addr = getStackRelativeIndirectIndexedY();
-			cycles = doADC(addr);
+			doADC(addr);
+			cycles = memoryCycles(7, false, false);
 			regPC += 2;
 			break;
 		}
@@ -3783,7 +3796,8 @@ int cpu5a22::stepOne()
 			if (regD&0xff) cycAdder += 1;
 
 			regPC += 2;
-			cycles = 5 + cycAdder; // TODO
+			if (pageBoundaryCrossed()) cycAdder += 1;
+			cycles = 5 + cycAdder;
 			break;
 		}
 		case 0xbb:
@@ -3812,7 +3826,8 @@ int cpu5a22::stepOne()
 		{
 			// SBC dp
 			unsigned int addr = getDirectPageAddress();
-			cycles = doSBC(addr);
+			doSBC(addr);
+			cycles = memoryCycles(3, true, false);
 			regPC += 2;
 			break;
 		}
@@ -3820,7 +3835,8 @@ int cpu5a22::stepOne()
 		{
 			// ADC dp
 			unsigned int addr = getDirectPageAddress();
-			cycles = doADC(addr);
+			doADC(addr);
+			cycles = memoryCycles(3, true, false);
 			regPC += 2;
 			break;
 		}
@@ -3924,7 +3940,8 @@ int cpu5a22::stepOne()
 		{
 			// SBC addr
 			unsigned int addr = getAbsoluteAddress16();
-			cycles = doSBC(addr);
+			doSBC(addr);
+			cycles = memoryCycles(4, false, false);
 			regPC += 3;
 			break;
 		}
@@ -4036,13 +4053,15 @@ int cpu5a22::stepOne()
 			pushToStack8((unsigned char)((regPC + 2) & 0xff));
 
 			regPC = addr&0xffff;
+			cycles = 8;
 			break;
 		}
 		case 0x75:
 		{
 			// ADC dp,x
 			unsigned int addr = getDirectPageIndexedXAddress();
-			cycles = doADC(addr); // TODO check cycles, 4
+			doADC(addr);
+			cycles = memoryCycles(4, true, false);
 			regPC += 2;
 			break;
 		}
@@ -4315,11 +4334,10 @@ int cpu5a22::stepOne()
 		case 0xff:
 		{
 			// SBC long,X
-			int cycAdder = 0;
 			unsigned int addr = getLongAddressIndexedX();
 			doSBC(addr);
 			regPC += 4;
-			cycles = 5 + cycAdder;
+			cycles = memoryCycles(5, false, false);
 			break;
 		}
 		case 0x55:
@@ -4358,21 +4376,19 @@ int cpu5a22::stepOne()
 		case 0xf9:
 		{
 			// SBC addr,Y
-			int cycAdder = 0;
 			unsigned int addr = getAbsoluteAddress16IndexedY();
 			doSBC(addr);
 			regPC += 3;
-			cycles = 4 + cycAdder;
+			cycles = memoryCycles(4, false, true);
 			break;
 		}
 		case 0x6d:
 		{
 			// ADC addr
-			int cycAdder = 0;
 			unsigned int addr = getAbsoluteAddress16();
 			doADC(addr);
 			regPC += 3;
-			cycles = 4 + cycAdder; // TODO
+			cycles = memoryCycles(4, false, false);
 			break;
 		}
 		case 0x50:
@@ -4464,8 +4480,8 @@ int cpu5a22::stepOne()
 		{
 			// ADC [dp],Y
 			unsigned int addr = getDirectPageIndirectLongIndexedYAddress();
-			cycles = doADC(addr);
-			if (regD&0xff) cycles += 1;
+			doADC(addr);
+			cycles = memoryCycles(6, true, false);
 			regPC += 2;
 			break;
 		}
@@ -4740,7 +4756,8 @@ int cpu5a22::stepOne()
 		{
 			// ADC addr,Y
 			unsigned int addr = getAbsoluteAddress16IndexedY();
-			cycles = doADC(addr);
+			doADC(addr);
+			cycles = memoryCycles(4, false, true);
 			regPC += 3;
 			break;
 		}
@@ -4749,6 +4766,7 @@ int cpu5a22::stepOne()
 			// SED
 			regP.setDecimal(1);
 			regPC += 1;
+			cycles = 2;
 			break;
 		}
 		case 0x6c:
@@ -5026,12 +5044,10 @@ int cpu5a22::stepOne()
 		case 0x7f:
 		{
 			// ADC addr,X
-			int cycAdder = 0;
 			unsigned int addr = getLongAddressIndexedX();
 			doADC(addr);
 			regPC += 4;
-			if (!regP.getAccuMemSize()) cycAdder += 1;
-			cycles = 5 + cycAdder;
+			cycles = memoryCycles(5, false, false);
 			break;
 		}
 		case 0x3f:
@@ -5103,21 +5119,19 @@ int cpu5a22::stepOne()
 		case 0xf5:
 		{
 			// SBC dp,X
-			int cycAdder = 0;
 			unsigned int addr = getDirectPageIndexedXAddress();
 			doSBC(addr);
 			regPC += 2;
-			cycles = 4 + cycAdder;
+			cycles = memoryCycles(4, true, false);
 			break;
 		}
 		case 0xfd:
 		{
 			// SBC addr,X
-			int cycAdder = 0;
 			unsigned int addr = getAbsoluteAddress16IndexedX();
 			doSBC(addr);
 			regPC += 3;
-			cycles = 4 + cycAdder;
+			cycles = memoryCycles(4, false, true);
 			break;
 		}
 		case 0xb4:
@@ -5187,11 +5201,10 @@ int cpu5a22::stepOne()
 		case 0x7d:
 		{
 			// ADC addr,X
-			int cycAdder = 0;
 			unsigned int addr = getAbsoluteAddress16IndexedX();
 			doADC(addr);
 			regPC += 3;
-			cycles = 4 + cycAdder;
+			cycles = memoryCycles(4, false, true);
 			break;
 		}
 		case 0x04:
@@ -5441,16 +5454,11 @@ int cpu5a22::stepOne()
 		case 0x63:
 		{
 			// ADC sr,S
-			int cycAdder = 0;
 			unsigned int addr = getStackRelative();
 			doADC(addr);
-			if (!regP.getAccuMemSize())
-			{
-				cycAdder += 1;
-			}
 
 			regPC += 2;
-			cycles = 4 + cycAdder;
+			cycles = memoryCycles(4, false, false);
 			break;
 		}
 		case 0xd4:
@@ -5491,16 +5499,11 @@ int cpu5a22::stepOne()
 		case 0x6f:
 		{
 			// ADC long
-			int cycAdder = 0;
 			unsigned int addr = getLongAddress();
 			doADC(addr);
-			if (!regP.getAccuMemSize())
-			{
-				cycAdder += 1;
-			}
 
 			regPC += 4;
-			cycles = 5 + cycAdder;
+			cycles = memoryCycles(5, false, false);
 			break;
 		}
 		case 0x37:
@@ -5730,11 +5733,10 @@ int cpu5a22::stepOne()
 		case 0xe3:
 		{
 			// SBC sr,S
-			int cycAdder = 0;
 			unsigned int addr = getStackRelative();
 			doSBC(addr);
 			regPC += 2;
-			cycles = 4 + cycAdder;
+			cycles = memoryCycles(4, false, false);
 			break;
 		}
 		case 0xc7:
@@ -5883,29 +5885,22 @@ int cpu5a22::stepOne()
 		case 0xef:
 		{
 			// sbc long 
-			int cycAdder = 0;
 			unsigned int addr = getLongAddress();
 			doSBC(addr);
 
-			if (regP.getAccuMemSize() == 0) cycAdder += 1;
 
 			regPC += 4;
-			cycles = 5 + cycAdder;
+			cycles = memoryCycles(5, false, false);
 			break;
 		}
 		case 0x67:
 		{
 			// ADC [dp]
-			int cycAdder = 0;
 			unsigned int addr = getDirectPageIndirectLongAddress();
 			doADC(addr);
-			if (!regP.getAccuMemSize())
-			{
-				cycAdder += 1;
-			}
 
 			regPC += 2;
-			cycles = 6 + cycAdder;
+			cycles = memoryCycles(6, true, false);
 			break; // TODO cycles
 		}
 		case 0x34:
@@ -5976,19 +5971,13 @@ int cpu5a22::stepOne()
 		case 0xf1:
 		{
 			// SBC (dp),Y
-			int cycAdder = 0;
 			unsigned int addr = getDirectPageIndirectIndexedYAddress();
 
 			doSBC(addr);
-			if (regP.getAccuMemSize())
-			{
-				cycAdder += 1;;
-			}
 
-			if (regD&0xff) cycAdder += 1;
 
 			regPC += 2;
-			cycles = 5 + cycAdder;
+			cycles = memoryCycles(5, true, true);
 			break; // TODO check page bound
 		}
 		case 0x76:
@@ -6061,37 +6050,25 @@ int cpu5a22::stepOne()
 		case 0xe7:
 		{
 			// SBC [dp]
-			int cycAdder = 0;
 			unsigned int addr = getDirectPageIndirectLongAddress();
 			doSBC(addr);
 
-			if (regP.getAccuMemSize())
-			{
-				cycAdder = 1;
-			}
 
-			if (regD&0xff) cycAdder += 1;
 
 			regPC += 2;
-			cycles = 6 + cycAdder;
+			cycles = memoryCycles(6, true, false);
 			break;
 		}
 		case 0xf7:
 		{
 			// SBC [dp],Y
-			int cycAdder = 0;
 			unsigned int addr = getDirectPageIndirectLongIndexedYAddress();
 			doSBC(addr);
 
-			if (regP.getAccuMemSize())
-			{
-				cycAdder = 1;
-			}
 
-			if (regD&0xff) cycAdder += 1;
 
 			regPC += 2;
-			cycles = 6 + cycAdder;
+			cycles = memoryCycles(6, true, false);
 			break;
 		}
 		case 0x02:
@@ -6181,6 +6158,7 @@ int cpu5a22::stepOne()
 			if (regD&0xff) cycAdder += 1;
 
 			regPC += 2;
+			if (pageBoundaryCrossed()) cycAdder += 1;
 			cycles = 5 + cycAdder;
 			break;
 		}
@@ -6218,28 +6196,24 @@ int cpu5a22::stepOne()
 		case 0x71:
 		{
 			// ADC (dp),Y
-			int cycAdder = 0;
 			unsigned int addr = getDirectPageIndirectIndexedYAddress();
 			
 			doADC(addr);
 			
 			regPC += 2;
-			cycles = 5 + cycAdder;
+			cycles = memoryCycles(5, true, true);
 			break;
 		}
 		case 0x72:
 		{
 			// ADC (dp)
-			int cycAdder = 0;
 			unsigned int addr = getDirectPageIndirectAddress();
 
 			doADC(addr);
 
-			if (!regP.getAccuMemSize()) cycAdder += 1;
-			if (regD&0xff) cycAdder += 1;
 
 			regPC += 2;
-			cycles = 5 + cycAdder;
+			cycles = memoryCycles(5, true, false);
 			break;
 		}
 		case 0x4f:
@@ -6366,15 +6340,13 @@ int cpu5a22::stepOne()
 		case 0xf3:
 		{
 			// SBC (sr,s),Y
-			int cycAdder = 0;
 			unsigned int addr = getStackRelativeIndirectIndexedY();
 
 			doSBC(addr);
 
-			if (regP.getAccuMemSize() == 0) cycAdder = 1;
 
 			regPC += 2;
-			cycles = 7 + cycAdder;
+			cycles = memoryCycles(7, false, false);
 			break;
 		}
 		case 0x56:
@@ -6413,37 +6385,25 @@ int cpu5a22::stepOne()
 		case 0xf2:
 		{
 			// SBC (dp)
-			int cycAdder = 0;
 			unsigned int addr = getDirectPageIndirectAddress();
 
 			doSBC(addr);
-			if (regP.getAccuMemSize())
-			{
-				cycAdder += 1;;
-			}
 
-			if (regD&0xff) cycAdder += 1;
 
 			regPC += 2;
-			cycles = 5 + cycAdder;
+			cycles = memoryCycles(5, true, false);
 			break;
 		}
 		case 0x61:
 		{
 			// ADC (dp,X)
-			int cycAdder = 0;
 			unsigned int addr = getDirectPageIndirectX();
 
 			doADC(addr);
-			if (regP.getAccuMemSize()==0)
-			{
-				cycAdder += 1;;
-			}
 
-			if (regD&0xff) cycAdder += 1;
 
 			regPC += 2;
-			cycles = cycAdder + 6;
+			cycles = memoryCycles(6, true, false);
 			break;
 		}
 		case 0xd2:
@@ -6683,19 +6643,13 @@ int cpu5a22::stepOne()
 		case 0xe1:
 		{
 			// SBC (dp,X)
-			int cycAdder = 0;
 			unsigned int addr = getDirectPageIndirectX();
 
 			doSBC(addr);
-			if (regP.getAccuMemSize()==0)
-			{
-				cycAdder += 1;
-			}
 
-			if (regD & 0xff) cycAdder += 1;
 
 			regPC += 2;
-			cycles = cycAdder + 6;
+			cycles = memoryCycles(6, true, false);
 			break;
 		}
 		case 0x81:
@@ -6809,7 +6763,7 @@ int cpu5a22::stepOne()
 		}
 	}
 
-	return cycles;
+	return cycles + interruptCycles;
 }
 
 cpu5a22::~cpu5a22()

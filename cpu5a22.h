@@ -232,6 +232,18 @@ private:
 	int doADC(unsigned int addr);
 	int doSBC(unsigned int addr);
 
+	// cycles of an instruction reading memory into A: base cycles (8 bit accumulator/memory), +1 with 16 bit M,
+	// +1 if DL != 0 (direct page modes), +1 if the index crosses a page or X=0 (abs,X abs,Y (dp),Y: pageBound
+	// is set by the address function)
+	int memoryCycles(int base, bool directPage, bool indexed)
+	{
+		int c = base;
+		if (!regP.getAccuMemSize()) c++;
+		if (directPage && (regD & 0xff)) c++;
+		if (indexed && pageBound) c++;
+		return c;
+	}
+
 public:
 
 	cpu5a22(genericMMU* theMMU,bool isTestMMUVar);
