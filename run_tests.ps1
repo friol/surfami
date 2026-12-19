@@ -9,19 +9,23 @@
     .\run_tests.ps1 -Filter zelda        only the tests whose name or ROM contains "zelda" (can be combined with -Count)
     .\run_tests.ps1 -Record              records the results as the new baseline (all, or the selected tests)
     .\run_tests.ps1 -List                shows the tests without running them
+    .\run_tests.ps1 --full               also runs the "full" tests (every other ROM in the ROM directory; -Full works too)
     -Jobs n                              tests run in parallel (default: number of processors)
 
     Results: tests\results\<test>, report: tests\report.html (screenshots side by side for the differences).
     Exit code 1 if a test differs from its baseline or fails.
 #>
 
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [int]$Count = 0,
     [string]$Filter = "",
     [switch]$Record,
     [switch]$List,
+    [switch]$Full,
     [int]$Jobs = [Environment]::ProcessorCount,
-    [int]$TimeoutSeconds = 600
+    [int]$TimeoutSeconds = 600,
+    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest   # collects "--full"
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,6 +43,7 @@ $ipl = Join-Path $root "roms\ipl.rom"
 
 $config = Get-Content -LiteralPath (Join-Path $testsDir "romtests.json") -Raw | ConvertFrom-Json
 $tests = @($config.tests)
+if (-not ($Full -or ($Rest -contains "--full"))) { $tests = @($tests | Where-Object { -not $_.full }) }
 if ($Filter -ne "") { $tests = @($tests | Where-Object { ($_.name -like "*$Filter*") -or ($_.rom -like "*$Filter*") }) }
 if ($Count -gt 0) { $tests = @($tests | Select-Object -First $Count) }
 
@@ -60,7 +65,7 @@ if (-not (Test-Path -LiteralPath $ipl)) { Write-Host "Missing $ipl (SPC700 boot 
 
 # --- build the test program when its sources are newer than the executable
 
-$coreSources = @("apu.cpp", "cpu5a22.cpp", "mmu.cpp", "necdsp.cpp", "ppu.cpp", "romLoader.cpp", "romArchive.cpp", "logger.cpp", "saveState.cpp") | ForEach-Object { Join-Path $root $_ }
+$coreSources = @("apu.cpp", "cpu5a22.cpp", "mmu.cpp", "necdsp.cpp", "superfx.cpp", "ppu.cpp", "romLoader.cpp", "romArchive.cpp", "logger.cpp", "saveState.cpp") | ForEach-Object { Join-Path $root $_ }
 $cSources = @(Get-ChildItem -LiteralPath (Join-Path $root "thirdparty\lzma") -Filter *.c | ForEach-Object { $_.FullName }) + @(Join-Path $root "thirdparty\miniz\miniz.c")
 $testSource = Join-Path $testsDir "surfamiTest.cpp"
 

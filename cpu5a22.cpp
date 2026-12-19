@@ -591,7 +591,7 @@ int cpu5a22::stepOne()
 		nmiRequested = false;
 		interruptCycles = 8;
 	}
-	else if (irqRequested)
+	else if (irqRequested || cartridgeIrqLine)
 	{
 		if (regP.getIRQDisable() == 0)
 		{

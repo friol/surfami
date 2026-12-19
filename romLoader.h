@@ -17,6 +17,7 @@ private:
 	void checkRomType(std::vector<unsigned char>* romContents, bool& isHirom, int& standard, std::vector<std::string>& loadLog,unsigned int& sramSz);
 	std::vector<unsigned char> readFile(std::string& filename,const std::string& archiveEntry,int& error,std::vector<std::string>& loadLog);
 	std::string detectCoprocessor(unsigned char chipType, unsigned char customChip, const std::string& title);
+	unsigned int superFXRamSize(const std::vector<unsigned char>& romContents, bool isHirom);
 	bool loadDSP1(mmu& theMMU, bool isHirom, size_t romSize, std::vector<std::string>& loadLog);
 
 	std::string coprocessor;   // name of the cartridge coprocessor, empty if none

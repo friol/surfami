@@ -43,6 +43,9 @@
     <ClCompile Include="necdsp.cpp">
       <Filter>sources</Filter>
     </ClCompile>
+    <ClCompile Include="superfx.cpp">
+      <Filter>sources</Filter>
+    </ClCompile>
     <ClCompile Include="cpu5a22.cpp">
       <Filter>sources</Filter>
     </ClCompile>

@@ -16,6 +16,7 @@
 // - the APU (SPC700 at 1.024MHz) runs for the same time, its timers and DSP every 2 of its cycles. It is brought up to date
 //   after every instruction, and also in the middle of one when the CPU accesses the APU ports: the port handshakes
 //   between the two CPUs can have very small margins (e.g. ActRaiser)
+// - the SuperFX, if the cartridge has one, runs for the same time
 // so video and audio keep the hardware ratio whatever the code executed
 
 class frameRunner
@@ -67,6 +68,8 @@ private:
 		}
 
 		syncAPU(cpuClock, theAPU, theAudioSys);
+		// the SuperFX runs in parallel: its IRQ must reach the CPU even if the CPU doesn't access it
+		theMMU.syncCoprocessors(cpuClock);
 		return frameEnded;
 	}
 

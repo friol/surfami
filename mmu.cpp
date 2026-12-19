@@ -1,4 +1,4 @@
-
+﻿
 /* surFami emu - BUS, DMAs, etc. */
 
 #include "mmu.h"
@@ -60,6 +60,9 @@ void mmu::powerOn()
 	dsp.reset();
 	dspMapping = 0;
 	dspLastClock = 0;
+	gsu.reset();
+	gsuLastClock = 0;
+	if (pCPU) pCPU->setCartridgeIRQ(false);
 }
 
 void mmu::serialize(stateSerializer& s)
@@ -92,6 +95,11 @@ void mmu::serialize(stateSerializer& s)
 
 	// the same ROM is loaded when a state is restored, so the DSP is there in both cases
 	if (dsp) dsp->serialize(s);
+	if (gsu)
+	{
+		gsu->serialize(s);
+		if (pCPU) pCPU->setCartridgeIRQ(gsu->irqLine());
+	}
 }
 
 // master clocks of a CPU access beyond the 6 of a fast cycle:
@@ -143,6 +151,100 @@ void mmu::dspCatchUp()
 	const long long now = masterClockNow ? masterClockNow() : dspLastClock + 1000;
 	if (now > dspLastClock) dsp->runFor((now - dspLastClock) * necdsp::instructionsPerSecond / audioSystem::masterClock);
 	dspLastClock = now;
+}
+
+// runs the SuperFX up to the master clock "now"; its IRQ line goes to the CPU
+void mmu::gsuRunUntil(long long now)
+{
+	if (now > gsuLastClock) gsu->runFor(now - gsuLastClock);
+	gsuLastClock = now;
+	if (pCPU) pCPU->setCartridgeIRQ(gsu->irqLine());
+}
+
+void mmu::gsuCatchUp()
+{
+	// outside of frameRunner (debugger single steps) the time isn't known: a short run
+	gsuRunUntil(masterClockNow ? masterClockNow() : gsuLastClock + 1000);
+}
+
+// SuperFX cartridge, CPU side: 00-3F/80-BF:3000-34FF GSU, 6000-7FFF first 8K of RAM, 8000-FFFF ROM (LoROM);
+// 40-5F/C0-DF ROM (64K banks); 70-71/F0-F1 RAM. While the GSU runs, ROM (and RAM, if it owns it) is not
+// accessible to the CPU: it is brought up to date before, to know whether it stopped
+bool mmu::gsuRead(unsigned int address, unsigned char& val)
+{
+	if (!gsu) return false;
+	const unsigned char bank = (unsigned char)((address >> 16) & 0x7f);
+	const unsigned short int adr = address & 0xffff;
+
+	if (bank < 0x40)
+	{
+		if ((adr >= 0x3000) && (adr < 0x3500))
+		{
+			gsuCatchUp();
+			val = gsu->readIO(adr);
+			if (pCPU) pCPU->setCartridgeIRQ(gsu->irqLine());
+			return true;
+		}
+		if ((adr >= 0x6000) && (adr < 0x8000))
+		{
+			if (gsu->isRunning()) gsuCatchUp();
+			val = gsu->cpuOwnsRAM() ? gsu->getRam()[adr & 0x1fff & gsu->getRamMask()] : cpuOpenBus;
+			return true;
+		}
+		if (adr >= 0x8000)
+		{
+			if (gsu->isRunning()) gsuCatchUp();
+			val = gsu->cpuReadROM(((bank & 0x3f) << 15) | (adr & 0x7fff));
+			return true;
+		}
+		return false;
+	}
+	if (bank < 0x60)
+	{
+		if (gsu->isRunning()) gsuCatchUp();
+		val = gsu->cpuReadROM(((bank & 0x1f) << 16) | adr);
+		return true;
+	}
+	if ((bank == 0x70) || (bank == 0x71))
+	{
+		if (gsu->isRunning()) gsuCatchUp();
+		val = gsu->cpuOwnsRAM() ? gsu->getRam()[(((bank & 1) << 16) | adr) & gsu->getRamMask()] : cpuOpenBus;
+		return true;
+	}
+	return false;
+}
+
+bool mmu::gsuWrite(unsigned int address, unsigned char val)
+{
+	if (!gsu) return false;
+	const unsigned char bank = (unsigned char)((address >> 16) & 0x7f);
+	const unsigned short int adr = address & 0xffff;
+
+	if (bank < 0x40)
+	{
+		if ((adr >= 0x3000) && (adr < 0x3500))
+		{
+			gsuCatchUp();
+			gsu->writeIO(adr, val);
+			if (pCPU) pCPU->setCartridgeIRQ(gsu->irqLine());
+			return true;
+		}
+		if ((adr >= 0x6000) && (adr < 0x8000))
+		{
+			if (gsu->isRunning()) gsuCatchUp();
+			gsu->getRam()[adr & 0x1fff & gsu->getRamMask()] = val;
+			return true;
+		}
+		return adr >= 0x8000; // ROM
+	}
+	if (bank < 0x60) return true; // ROM
+	if ((bank == 0x70) || (bank == 0x71))
+	{
+		if (gsu->isRunning()) gsuCatchUp();
+		gsu->getRam()[(((bank & 1) << 16) | adr) & gsu->getRamMask()] = val;
+		return true;
+	}
+	return false;
 }
 
 void mmu::checkVIRQEnabledMidScanline(bool wasActive)
@@ -295,8 +397,35 @@ void mmu::resetHDMA(bool midFrame)
 			}
 			
 			/*if (midFrame == false)*/ HDMAS[dma_id].doTransfer = true;
+			hdmaStoreToRegisters(dma_id);
 		}
 	}
+}
+
+// the HDMA state of a channel is in its registers: table address $43x8/9, line counter $43xA, indirect address $43x5/6
+void mmu::hdmaLoadFromRegisters(int ch)
+{
+	const unsigned char* r = &snesRAM[0x4300 + ch * 0x10];
+	HDMAS[ch].dma_mode = r[0] & 0x07;
+	HDMAS[ch].addressing_mode = (r[0] >> 6) & 1;
+	HDMAS[ch].fromB = r[0] & 0x80;
+	HDMAS[ch].bAdr = r[1];
+	HDMAS[ch].aBank = r[4];
+	HDMAS[ch].size = r[5] | (r[6] << 8);
+	HDMAS[ch].indBank = r[7];
+	HDMAS[ch].address = r[8] | (r[9] << 8);
+	HDMAS[ch].repCount = r[0x0a];
+	HDMAS[ch].doTransfer = false;
+}
+
+void mmu::hdmaStoreToRegisters(int ch)
+{
+	unsigned char* r = &snesRAM[0x4300 + ch * 0x10];
+	r[5] = HDMAS[ch].size & 0xff;
+	r[6] = (HDMAS[ch].size >> 8) & 0xff;
+	r[8] = HDMAS[ch].address & 0xff;
+	r[9] = (HDMAS[ch].address >> 8) & 0xff;
+	r[0x0a] = HDMAS[ch].repCount;
 }
 
 void mmu::dma_transferByte(unsigned short int aAdr, unsigned char aBank, unsigned char bAdr, bool fromB) 
@@ -370,6 +499,14 @@ void mmu::executeHDMA()
 				//HDMAS[i].indBank = snesRAM[0x4307 + (i * 0x10)];
 				//HDMAS[i].repCount = read8((HDMAS[dma_id].aBank << 16) | HDMAS[dma_id].address++);
 
+				// the hardware reads the transfer mode, direction and B bus address registers at every transfer,
+				// not only when the channel is set up: a game can change them during the frame.
+				// E.g. Earthworm Jim 2 points channel 0 to $2140 (the APU ports) at line 8, after the HDMA init
+				// of the frame, to stream sound data to the SPC700 one word per scanline
+				HDMAS[i].bAdr = snesRAM[0x4301 + (i * 0x10)];
+				HDMAS[i].dma_mode = snesRAM[0x4300 + (i * 0x10)] & 0b111;
+				HDMAS[i].fromB = (snesRAM[0x4300 + (i * 0x10)]) & 0x80;
+
 				for (int j = 0; j < transferLength[HDMAS[i].dma_mode]; j++)
 				{
 					if (HDMAS[i].addressing_mode == 1)
@@ -418,6 +555,7 @@ void mmu::executeHDMA()
 				if (HDMAS[i].repCount == 0) HDMAS[i].terminated = true;
 				HDMAS[i].doTransfer = true;
 			}
+			hdmaStoreToRegisters(i);
 		}
 	}
 }
@@ -433,6 +571,12 @@ void mmu::write8(unsigned int address, unsigned char val)
 		cpuOpenBus = val;
 		dspCatchUp();
 		if (!dspSR) dsp->writeDR(val); // SR is read only
+		return;
+	}
+
+	if (gsuWrite(address, val))
+	{
+		cpuOpenBus = val;
 		return;
 	}
 
@@ -561,21 +705,34 @@ void mmu::write8(unsigned int address, unsigned char val)
 			fastRom = (val & 0x01) != 0;
 			return;
 		}
+		else if (((adr & 0xff80) == 0x4300) && ((adr & 0x0f) == 0x05 || (adr & 0x0f) == 0x06 || (adr & 0x0f) == 0x08 || (adr & 0x0f) == 0x09 || (adr & 0x0f) == 0x0a))
+		{
+			// HDMA indirect address, table address, line counter: the registers are the channel state
+			snesRAM[adr] = val;
+			const int ch = (adr >> 4) & 0x07;
+			switch (adr & 0x0f)
+			{
+				case 0x05: HDMAS[ch].size = (HDMAS[ch].size & 0xff00) | val; break;
+				case 0x06: HDMAS[ch].size = (HDMAS[ch].size & 0x00ff) | (val << 8); break;
+				case 0x08: HDMAS[ch].address = (HDMAS[ch].address & 0xffff00) | val; break;
+				case 0x09: HDMAS[ch].address = (HDMAS[ch].address & 0xff00ff) | (val << 8); break;
+				case 0x0a: HDMAS[ch].repCount = val; break;
+			}
+			return;
+		}
 		else if (adr == 0x420C)
 		{
-			// HDMA start reg
-			bool atLeastOne = false;
-			for (int i = 0; i < 8; i++) 
+			// HDMAEN - HDMA enable. The channels are set up at the start of the frame (resetHDMA) if enabled then;
+			// a channel enabled during the frame is not set up again, it goes on from its registers (table address,
+			// line counter, indirect address), as left by the previous HDMA or written by the game.
+			// E.g. Yoshi's Island enables HDMA at line 6 with the line counter at 1: the first table entry is loaded
+			// at line 7 and transferred at line 8 (a setup here would transfer it one line early)
+			for (int i = 0; i < 8; i++)
 			{
-				HDMAS[i].hdmaEnable((val >> i) & 1);
-				if ((val >> i) & 1) atLeastOne = true;
+				const bool enable = ((val >> i) & 1) != 0;
+				if (enable && !HDMAS[i].enabled) hdmaLoadFromRegisters(i);
+				HDMAS[i].hdmaEnable(enable);
 			}
-
-			// this fixes the capcom games
-			//int scanline = pPPU->getCurrentScanline();
-			if (atLeastOne) resetHDMA(true);
-			//if ((atLeastOne)&&(scanline>=240)) resetHDMA(false);
-
 			return;
 		}
 		else if (adr == 0x2105)
@@ -928,6 +1085,9 @@ unsigned char mmu::readBus(unsigned int address)
 		dspCatchUp();
 		return dspSR ? dsp->readSR() : dsp->readDR();
 	}
+
+	unsigned char gsuVal = 0;
+	if (gsuRead(address, gsuVal)) return gsuVal;
 
 	unsigned char bank_nr = (unsigned char)(address >> 16);
 	unsigned short int adr = address & 0xffff;

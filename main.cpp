@@ -46,6 +46,7 @@
 #include "spc700tester.h"
 #include "saveState.h"
 #include "frameRunner.h"
+#include "romTestsEditor.h"
 
 #pragma comment(lib, "windowscodecs.lib")
 
@@ -1408,6 +1409,8 @@ static const char* reservedKeyUse(ImGuiKey k)
 }
 
 static bool g_showControllerWindow = false;
+static bool g_showRomTestsEditor = false;
+static romTestsEditor g_romTestsEditor;
 
 // Settings > Controller: the SNES joypad picture with the key of every button. Clicking a button waits for a key
 // (Esc cancels); a key already used by another button is swapped with it
@@ -1555,6 +1558,8 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
             if (ImGui::MenuItem("Start SPC700 test")) runSpcTests(theDebuggerSPC);
             ImGui::Separator();
             if (ImGui::MenuItem("Save Image")) saveScreenshot(thePPU);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Edit ROM tests...")) g_showRomTestsEditor = true;
             ImGui::Separator();
             if (ImGui::MenuItem("Exit")) ::PostMessage(g_hWnd, WM_CLOSE, 0, 0);
             ImGui::EndMenu();
@@ -1935,6 +1940,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             if (g_windows[WND_PALETTE].visible) displayPaletteWindow(thePPU);
             if (g_windows[WND_LOG].visible) displayLogWindow();
             if (g_showControllerWindow) displayControllerWindow();
+            g_romTestsEditor.draw(g_showRomTestsEditor);
             //displayVRAMViewerWindow(vramRenderTexture, thePPU.getVRAMViewerXsize(), thePPU.getVRAMViewerYsize(), thePPU.getVRAMViewerBitmap(),thePPU);
         }
         if (emustatus == -1)
@@ -2097,6 +2103,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
         t1 = std::chrono::system_clock::now();
         std::chrono::duration<double, std::milli> sleep_time = t1 - t0;
     }
+
+    // ending 
+
+    glbTheLogger.logMsg("surFami shutting down.");
 
     // dispose everything
 

@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include "necdsp.h"
+#include "superfx.h"
 #include "ppu.h"
 #include "apu.h"
 #include "cpu5a22.h"
@@ -86,6 +87,8 @@ private:
 	DMA HDMAS[8];
 	void mmuDMATransfer(unsigned char dma_mode, unsigned char dma_dir, unsigned char dma_step,unsigned int& cpu_address, unsigned char io_address);
 	void dma_transferByte(unsigned short int aAdr, unsigned char aBank, unsigned char bAdr, bool fromB);
+	void hdmaLoadFromRegisters(int ch);
+	void hdmaStoreToRegisters(int ch);
 	//const int hdmaAmount = 128;
 
 	unsigned char wram281x[3];
@@ -144,6 +147,15 @@ private:
 	bool dspDecode(unsigned int address, bool& isSR);
 	void dspCatchUp();
 
+	// SuperFX: runs in parallel with the CPU, brought up to date at every CPU access to it and after every
+	// CPU instruction (syncCoprocessors). Its RAM is the SRAM of the cartridge
+	std::unique_ptr<superfx> gsu;
+	long long gsuLastClock = 0;
+	void gsuCatchUp();
+	void gsuRunUntil(long long now);
+	bool gsuRead(unsigned int address, unsigned char& val);
+	bool gsuWrite(unsigned int address, unsigned char val);
+
 	// CPU data bus (MDR): last value read or written, returned when reading unmapped addresses
 	unsigned char cpuOpenBus = 0;
 	static bool isOpenBusAddress(unsigned short int adr);
@@ -166,6 +178,16 @@ public:
 	// DSP-1: firmware loaded by the romLoader, mapping 1-3 (see dspMapping)
 	void attachDSP(std::unique_ptr<necdsp> theDSP, int mapping) { dsp = std::move(theDSP); dspMapping = mapping; dspLastClock = 0; }
 	void setMasterClockSource(std::function<long long()> clockNow) { masterClockNow = clockNow; }
+
+	// SuperFX: the cartridge RAM is the SRAM (hasSram must be called first, with a power of 2 size)
+	void attachSuperFX(const std::vector<unsigned char>& romImage)
+	{
+		gsu = std::make_unique<superfx>();
+		gsu->attach(romImage, sram.data(), sramSize);
+		gsuLastClock = 0;
+	}
+	// coprocessors running on their own (SuperFX) catch up to the master clock "now"
+	void syncCoprocessors(long long now) { if (gsu) gsuRunUntil(now); }
 	// the master clock of the current access: the base plus the clocks elapsed in the current instruction
 	int getElapsedInInstruction() { return accessCount * 6 + extraMasterClocks; }
 	int getAccessCount() { return accessCount; } // memory accesses of the current instruction (diagnostics)

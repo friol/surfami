@@ -278,6 +278,9 @@ public:
 	void triggerNMI() { nmiRequested = true; }
 	void triggerIRQ() { irqRequested = true; }
 	void clearIRQ() { irqRequested = false; }
+	// IRQ line of a cartridge coprocessor (SuperFX): level triggered, the IRQ is taken as long as the line is up
+	bool cartridgeIrqLine = false;
+	void setCartridgeIRQ(bool v) { cartridgeIrqLine = v; }
 	//bool getNMIFlag() { return nmiFlag;  }
 	//void clearNMIFlag() { nmiFlag = false; }
 	

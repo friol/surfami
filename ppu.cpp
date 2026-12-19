@@ -1312,32 +1312,15 @@ void ppu::renderBGScanline(int bgnum, int bpp, int scanlinenum)
 		}
 		else
 		{
-			if (((yscroll+scanlinenum) % tileDim) < 8)
-			{
-				if (!xflip)
-				{
-					renderTileScanline(bpp, (x * 16) - (xscroll % tileDim), yscroll, tileNum, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-					renderTileScanline(bpp, ((x * 16) + 8) - (xscroll % tileDim), yscroll, (tileNum + 1) & 0x3ff, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-				}
-				else
-				{
-					renderTileScanline(bpp, ((x * 16) + 8) - (xscroll % tileDim), yscroll, tileNum, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-					renderTileScanline(bpp, (x * 16) - (xscroll % tileDim), yscroll, (tileNum + 1) & 0x3ff, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-				}
-			}
-			else
-			{
-				if (!xflip)
-				{
-					renderTileScanline(bpp, (x * 16) - (xscroll % tileDim), yscroll, (tileNum + 16) & 0x3ff, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-					renderTileScanline(bpp, ((x * 16) + 8) - (xscroll % tileDim), yscroll, (tileNum + 17) & 0x3ff, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-				}
-				else
-				{
-					renderTileScanline(bpp, ((x * 16) + 8) - (xscroll % tileDim), yscroll, (tileNum + 16) & 0x3ff, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-					renderTileScanline(bpp, (x * 16) - (xscroll % tileDim), yscroll, (tileNum + 17) & 0x3ff, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-				}
-			}
+			// 16x16: four 8x8 tiles, N and N+1 on top, N+16 and N+17 below. The flips swap the halves too
+			// (Yoshi's Island draws the bottom border of its message boxes with the top one, V-flipped)
+			bool lowerHalf = ((yscroll + scanlinenum) % tileDim) >= 8;
+			if (yflip) lowerHalf = !lowerHalf;
+			const int halfTile = (tileNum + (lowerHalf ? 16 : 0)) & 0x3ff;
+			const int leftTile = xflip ? ((halfTile + 1) & 0x3ff) : halfTile;
+			const int rightTile = xflip ? halfTile : ((halfTile + 1) & 0x3ff);
+			renderTileScanline(bpp, (x * 16) - (xscroll % tileDim), yscroll, leftTile, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
+			renderTileScanline(bpp, ((x * 16) + 8) - (xscroll % tileDim), yscroll, rightTile, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
 		}
 	}
 

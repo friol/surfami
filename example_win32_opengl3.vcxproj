@@ -172,6 +172,7 @@
     <ClCompile Include="main.cpp" />
     <ClCompile Include="mmu.cpp" />
     <ClCompile Include="necdsp.cpp" />
+    <ClCompile Include="superfx.cpp" />
     <ClCompile Include="ppu.cpp" />
     <ClCompile Include="romLoader.cpp" />
     <ClCompile Include="thirdparty\lzma\7zAlloc.c">
@@ -271,8 +272,10 @@
     <ClInclude Include="romLoader.h" />
     <ClInclude Include="romArchive.h" />
     <ClInclude Include="saveState.h" />
+    <ClInclude Include="romTestsEditor.h" />
     <ClInclude Include="frameRunner.h" />
     <ClInclude Include="necdsp.h" />
+    <ClInclude Include="superfx.h" />
     <ClInclude Include="stateSerializer.h" />
     <ClInclude Include="spc700tester.h" />
     <ClInclude Include="testMMU.h" />

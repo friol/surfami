@@ -134,6 +134,19 @@ bool romLoader::loadDSP1(mmu& theMMU, bool isHirom, size_t romSize, std::vector<
 	return true;
 }
 
+// SuperFX cartridge RAM: $FFBD of the extended header (present if $FFDA is $33), 2^n KB. Older games without it
+// (Star Fox) get 64K, the most a GSU can address
+unsigned int romLoader::superFXRamSize(const std::vector<unsigned char>& romContents, bool isHirom)
+{
+	const unsigned int base = isHirom ? 0xff00 : 0x7f00;
+	if ((romContents.size() > base + 0xff) && (romContents[base + 0xda] == 0x33))
+	{
+		const unsigned char n = romContents[base + 0xbd];
+		if ((n >= 1) && (n <= 6)) return 1024u << n;
+	}
+	return 0x10000;
+}
+
 void romLoader::checkRomType(std::vector<unsigned char>* romContents, bool& isHirom, int& standard, std::vector<std::string>& loadLog, unsigned int& sramSz)
 {
 	if (romContents->size() <= 0x8000)
@@ -385,14 +398,29 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 		}
 	}
 
+	// SuperFX: the cartridge RAM is the GSU work RAM and the battery backed save RAM, its size in the extended header
+	const bool isSuperFX = (coprocessor == "SuperFX");
+	if (isSuperFX)
+	{
+		const unsigned int gsuRamSize = superFXRamSize(romContents, isHirom);
+		loadLog.push_back("SuperFX RAM size:" + std::to_string(gsuRamSize));
+		sramData.resize(gsuRamSize, 0);
+		hasSram = true;
+	}
+
 	if (hasSram)
 	{
 		theMMU.hasSram(sramFileName, (unsigned int)sramData.size());
 		theMMU.loadSram(sramData);
 	}
 
-	// coprocessor: only the DSP-1 is emulated, the game won't work with the others
+	// coprocessors: DSP-1 and SuperFX are emulated, the game won't work with the others
 	if (coprocessor == "DSP-1") coprocessorSupported = loadDSP1(theMMU, isHirom, romContents.size(), loadLog);
+	else if (isSuperFX)
+	{
+		theMMU.attachSuperFX(romContents);
+		coprocessorSupported = true;
+	}
 	else coprocessorSupported = coprocessor.empty();
 
 	// RESET (emulation)	0xFFFC / 0xFFFD
