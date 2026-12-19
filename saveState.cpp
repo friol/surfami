@@ -7,7 +7,7 @@
 
 // file layout: stateFileHeader, then the zlib-compressed state
 // bump the version every time a serialize() changes
-static const unsigned int stateFileVersion = 3;
+static const unsigned int stateFileVersion = 6;
 
 struct stateFileHeader
 {

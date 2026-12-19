@@ -1,0 +1,22 @@
+{
+  "romDir": "D:/romz/nintendo/snes",
+  "defaults": { "frames": 1200, "checkpoints": [ 300, 600, 1200 ], "input": "650:start:4,800:start:4,950:start:4,1050:a:4" },
+  "tests": [
+    { "name": "smw-pal",          "rom": "Super Mario World (E) (v1.1).sfc",                "note": "PAL, overscan, mosaic" },
+    { "name": "actraiser",        "rom": "ActRaiser (U) [!].smc",                           "note": "CPU/APU port handshake" },
+    { "name": "zool",             "rom": "Zool (E).smc",                                    "note": "long DMA during NMI" },
+    { "name": "robocop",          "rom": "Robocop Versus The Terminator (E).smc",           "note": "V-IRQ enabled on the current line" },
+    { "name": "prince-of-persia", "rom": "Prince of Persia (E) [!].smc",                    "note": "sprite priority" },
+    { "name": "dkc",              "rom": "Donkey Kong Country (Europe) (En,Fr,De).sfc",     "note": "HiROM" },
+    { "name": "zelda-alttp",      "rom": "Legend of Zelda, The - A Link to the Past (USA).sfc", "note": "SRAM, HDMA" },
+    { "name": "f-zero",           "rom": "F-ZERO.7z|F-ZERO (U) [!].smc",                                       "note": "mode 7, ROM inside an archive" },
+    { "name": "contra3",          "rom": "Contra III - The Alien Wars (U) [!].smc",         "note": "mode 7" },
+    { "name": "super-metroid",    "rom": "Super Metroid.7z|Super Metroid (JU) [!].smc",                                "note": "HDMA effects" },
+    { "name": "secret-of-mana",   "rom": "Secret of Mana (E) (V1.1) [!].smc",               "note": "hi-res text" },
+    { "name": "chrono-trigger",   "rom": "Chrono Trigger.7z|Chrono Trigger (U) [!].smc",                               "note": "HiROM, FastROM" },
+    { "name": "mario-allstars",   "rom": "Super Mario All-Stars (E).sfc",                   "note": "SRAM" },
+    { "name": "nu-demo",          "rom": "nu-by-elix.zip",                                  "note": "PAL demo synced to music" },
+    { "name": "panel-de-pon",     "rom": "Panel de Pon (J).smc",                            "note": "LoROM with a kana title (header detection)" },
+    { "name": "snes-test",        "rom": "SNES Test Program (U).smc",                       "note": "Nintendo test cartridge" }
+  ]
+}

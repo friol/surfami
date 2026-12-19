@@ -367,3 +367,8 @@ FodyWeavers.xsd
 /screenshotHires.bmp
 /dbgdump
 /states
+/tests/bin
+/tests/work
+/tests/results
+/tests/baseline
+/tests/report.html

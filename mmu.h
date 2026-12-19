@@ -10,6 +10,8 @@
 #include <vector>
 #include <algorithm>
 #include <functional>
+#include <memory>
+#include "necdsp.h"
 #include "ppu.h"
 #include "apu.h"
 #include "cpu5a22.h"
@@ -123,6 +125,16 @@ private:
 		if (((bank & 0x40) == 0) && (adr >= 0x2140) && (adr < 0x2180)) apuSync(accessCount * 6 + extraMasterClocks);
 	}
 
+	// DSP-1 coprocessor (necdsp), mapped according to the cartridge:
+	// 1 LoROM up to 1MB: banks 30-3F/B0-BF 8000-FFFF, 2 bigger LoROM: banks 60-6F/E0-EF 0000-7FFF,
+	// 3 HiROM: banks 00-1F/80-9F 6000-7FFF. DR in the lower half of the range, SR in the upper one
+	std::unique_ptr<necdsp> dsp;
+	int dspMapping = 0;
+	long long dspLastClock = 0;
+	std::function<long long()> masterClockNow; // set by frameRunner: the master clock of the current CPU access
+	bool dspDecode(unsigned int address, bool& isSR);
+	void dspCatchUp();
+
 	// CPU data bus (MDR): last value read or written, returned when reading unmapped addresses
 	unsigned char cpuOpenBus = 0;
 	static bool isOpenBusAddress(unsigned short int adr);
@@ -141,6 +153,12 @@ public:
 	void startInstructionTiming() { extraMasterClocks = 0; accessCount = 0; }
 	int getExtraMasterClocks() { return extraMasterClocks; }
 	void setAPUSync(std::function<void(int)> sync) { apuSync = sync; }
+
+	// DSP-1: firmware loaded by the romLoader, mapping 1-3 (see dspMapping)
+	void attachDSP(std::unique_ptr<necdsp> theDSP, int mapping) { dsp = std::move(theDSP); dspMapping = mapping; dspLastClock = 0; }
+	void setMasterClockSource(std::function<long long()> clockNow) { masterClockNow = clockNow; }
+	// the master clock of the current access: the base plus the clocks elapsed in the current instruction
+	int getElapsedInInstruction() { return accessCount * 6 + extraMasterClocks; }
 	unsigned char* getInternalRAMPtr() { return snesRAM; }
 	void hasSram(std::string& sramName, unsigned int sz)
 	{

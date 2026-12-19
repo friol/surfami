@@ -49,7 +49,7 @@
 
 #pragma comment(lib, "windowscodecs.lib")
 
-const  char* g_surfamiVersion = "1.0.3";
+const  char* g_surfamiVersion = "1.1.0";
 
 struct WGL_WindowData { HDC hDC; };
 
@@ -1153,6 +1153,8 @@ void saveScreenshot(ppu& thePPU)
     image.save("screenshotHires.bmp");
 }
 
+void setStatusMsg(const std::string& msg);
+
 // ROM file dialog: setup, opening at startup, loading the selected ROM
 void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, audioSystem& theAudioSys, unsigned long int& totCPUCycles, ImGui::FileBrowser& fileDialog, std::vector<std::string>& romLoadingLog, int& emustatus, bool& isInitialOpening)
 {
@@ -1225,6 +1227,15 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
             g_romBaseName = std::filesystem::path(romName).stem().string();
             emustatus = 1;
             g_paused = false;
+
+            // games with a coprocessor surFami doesn't emulate (or whose firmware is missing) won't work: say why
+            if (!theRomLoader.isCoprocessorSupported())
+            {
+                const std::string chip = theRomLoader.getCoprocessor();
+                setStatusMsg((chip == "DSP-1")
+                    ? "This game needs the DSP-1 firmware: put dsp1b.rom in the roms folder"
+                    : "This game uses the " + chip + " coprocessor, not supported by surFami");
+            }
         }
         else
         {

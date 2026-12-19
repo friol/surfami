@@ -99,6 +99,8 @@ public:
 	{
 		// APU port accesses: the APU catches up to that moment of the instruction
 		theMMU.setAPUSync([&](int elapsedInInstruction) { syncAPU(cpuClock + elapsedInInstruction, theAPU, theAudioSys); });
+		// coprocessors (DSP-1) run for the time elapsed up to the access
+		theMMU.setMasterClockSource([&]() { return cpuClock + theMMU.getElapsedInInstruction(); });
 
 		bool frameEnded = false;
 		bool ok = true;
@@ -114,6 +116,7 @@ public:
 
 		// outside of runFrame (debugger, single steps) the APU is not synchronized this way
 		theMMU.setAPUSync(nullptr);
+		theMMU.setMasterClockSource(nullptr);
 		return ok;
 	}
 

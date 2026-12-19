@@ -123,7 +123,7 @@ private:
 	typedef void (apu::* internalMemWriter)(unsigned int,unsigned char);
 
 	unsigned long int apuCycles = 0;
-	float apufcounter = 0.0;
+	int dspStepCounter = 0; // apu::step calls (2 SPC700 cycles each) towards the next DSP sample: one every 32 cycles, 32kHz
 
 	// S-DSP
 
@@ -133,7 +133,7 @@ private:
 	unsigned char dspSelectedRegister = 0;
 	void writeToDSPRegister(unsigned char val);
 	void calcBRRSampleStart(int voiceNum);
-	void dspCycle(signed short int& sampleOutL, signed short int& sampleOutR,float sampleRate);
+	void dspCycle(signed short int& sampleOutL, signed short int& sampleOutR);
 	signed short int dspGetSample(int ch);
 	void dspDecodeBrr(int ch);
 	void dspHandleGain(int ch);

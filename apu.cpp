@@ -71,7 +71,7 @@ void apu::powerOn()
 	memset(portsFromSPC, 0, sizeof(portsFromSPC));
 	memset(timer, 0, sizeof(timer));
 	apuCycles = 0;
-	apufcounter = 0.0;
+	dspStepCounter = 0;
 	counter = 0;
 
 	// S-DSP
@@ -155,7 +155,7 @@ void apu::serialize(stateSerializer& s)
 	s.io(timer);
 	s.io(romReadable);
 	s.io(apuCycles);
-	s.io(apufcounter);
+	s.io(dspStepCounter);
 	s.io(counter);
 
 	// S-DSP
@@ -938,16 +938,16 @@ bool apu::dspCheckCounter(int rate)
 	return ((counter + rateOffsets[rate]) % rateValues[rate]) == 0;
 }
 
-void apu::dspCycle(signed short int& sampleOutL, signed short int& sampleOutR, float sampleRate)
+// one DSP sample at the native 32kHz rate: voices, envelopes, noise and echo run as on the hardware
+// (audioSystem resamples the output to the sound card rate)
+void apu::dspCycle(signed short int& sampleOutL, signed short int& sampleOutR)
 {
 	echoOutL = 0;
 	echoOutR = 0;
 
-	//unsigned int ch = 0;
 	for (unsigned int ch = 0;ch < 8;ch++)
 	{
-		//int pitch = channels[ch].samplePitch;
-		int pitch = (int)((float)channels[ch].samplePitch*(snesNativeSampleRate/sampleRate));
+		int pitch = channels[ch].samplePitch;
 
 		//if (ch > 0 && dsp->channel[ch].pitchModulation) {
 		//	pitch += ((dsp->channel[ch - 1].sampleOut >> 5) * pitch) >> 10;
@@ -1080,19 +1080,15 @@ void apu::dspCycle(signed short int& sampleOutL, signed short int& sampleOutR, f
 
 void apu::step(audioSystem& theAudioSys)
 {
-	if (apufcounter>=9.4)
+	// a DSP sample every 32 SPC700 cycles (this is called every 2)
+	if (++dspStepCounter >= 16)
 	{
-		apufcounter -= 9.4f;
+		dspStepCounter = 0;
 
 		signed short int l = 0;
 		signed short int r = 0;
-		
-		dspCycle(l, r, theAudioSys.sampleRate);
-
-		float lf = (float)l / (0x8000);
-		float rf = (float)r / (0x8000);
-
-		theAudioSys.feedAudiobuf(lf, rf);
+		dspCycle(l, r);
+		theAudioSys.pushDSPSample(l, r);
 	}
 
 	for (int k = 0;k < 2;k++)
@@ -1118,7 +1114,6 @@ void apu::step(audioSystem& theAudioSys)
 	}
 
 	apuCycles++;
-	apufcounter += theAudioSys.internalAudioInc;
 }
 
 //

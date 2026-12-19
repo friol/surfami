@@ -55,6 +55,11 @@ void mmu::powerOn()
 	fastRom = false;
 	extraMasterClocks = 0;
 	accessTiming = true;
+
+	// the romLoader attaches the coprocessor of the new cartridge, if any
+	dsp.reset();
+	dspMapping = 0;
+	dspLastClock = 0;
 }
 
 void mmu::serialize(stateSerializer& s)
@@ -84,6 +89,9 @@ void mmu::serialize(stateSerializer& s)
 	s.io(m_read_opvct);
 	s.io(cpuOpenBus);
 	s.io(fastRom);
+
+	// the same ROM is loaded when a state is restored, so the DSP is there in both cases
+	if (dsp) dsp->serialize(s);
 }
 
 // master clocks of a CPU access beyond the 6 of a fast cycle:
@@ -110,6 +118,31 @@ void mmu::addAccessTime(unsigned int address)
 	{
 		extraMasterClocks += 2;
 	}
+}
+
+// is the address a DSP-1 port? isSR tells SR (status) from DR (data)
+bool mmu::dspDecode(unsigned int address, bool& isSR)
+{
+	if (!dsp) return false;
+	const unsigned char bank = (unsigned char)((address >> 16) & 0x7f);
+	const unsigned short int adr = address & 0xffff;
+
+	switch (dspMapping)
+	{
+		case 1: if ((bank >= 0x30) && (bank <= 0x3f) && (adr >= 0x8000)) { isSR = (adr & 0x4000) != 0; return true; } break;
+		case 2: if ((bank >= 0x60) && (bank <= 0x6f) && (adr < 0x8000)) { isSR = (adr & 0x4000) != 0; return true; } break;
+		case 3: if ((bank <= 0x1f) && (adr >= 0x6000) && (adr < 0x8000)) { isSR = (adr & 0x1000) != 0; return true; } break;
+	}
+	return false;
+}
+
+// runs the DSP for the time elapsed since the CPU last accessed it
+void mmu::dspCatchUp()
+{
+	// outside of frameRunner (debugger single steps) the time isn't known: a short run
+	const long long now = masterClockNow ? masterClockNow() : dspLastClock + 1000;
+	if (now > dspLastClock) dsp->runFor((now - dspLastClock) * necdsp::instructionsPerSecond / audioSystem::masterClock);
+	dspLastClock = now;
 }
 
 void mmu::checkVIRQEnabledMidScanline(bool wasActive)
@@ -388,6 +421,15 @@ void mmu::write8(unsigned int address, unsigned char val)
 {
 	addAccessTime(address);
 	syncAPUPorts(address);
+
+	bool dspSR = false;
+	if (dspDecode(address, dspSR))
+	{
+		cpuOpenBus = val;
+		dspCatchUp();
+		if (!dspSR) dsp->writeDR(val); // SR is read only
+		return;
+	}
 
 	pPPU->openBus = val;
 	cpuOpenBus = val;
@@ -875,6 +917,13 @@ unsigned char mmu::read8(unsigned int address)
 
 unsigned char mmu::readBus(unsigned int address)
 {
+	bool dspSR = false;
+	if (dspDecode(address, dspSR))
+	{
+		dspCatchUp();
+		return dspSR ? dsp->readSR() : dsp->readDR();
+	}
+
 	unsigned char bank_nr = (unsigned char)(address >> 16);
 	unsigned short int adr = address & 0xffff;
 
@@ -967,6 +1016,12 @@ unsigned char mmu::readBus(unsigned int address)
 			}
 			m_read_opvct ^= 1;
 			return pPPU->m_ppu2_open_bus;
+		}
+		else if (adr == 0x213e)
+		{
+			// 213Eh - STAT77 - PPU1 status: time over, range over, PPU1 open bus bit 4, version 1
+			pPPU->openBus = pPPU->readSTAT77();
+			return pPPU->openBus;
 		}
 		else if (adr == 0x213f)
 		{

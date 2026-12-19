@@ -101,6 +101,8 @@ void ppu::powerOn()
 	openBus = 0;
 	m_ppu2_open_bus = 0;
 	m_stat78 = 0;
+	stat77RangeOver = false;
+	stat77TimeOver = false;
 
 	// rendering buffers
 	memset(bgColorAppo, 0, sizeof(bgColorAppo));
@@ -191,6 +193,8 @@ void ppu::serialize(stateSerializer& s)
 	s.io(openBus);
 	s.io(m_ppu2_open_bus);
 	s.io(m_stat78);
+	s.io(stat77RangeOver);
+	s.io(stat77TimeOver);
 }
 
 void ppu::writeM7HOFS(unsigned char val)
@@ -1330,96 +1334,100 @@ void ppu::renderSpritesScanline(int scanlinenum)
 		{{16,32},{32,32}},
 	};
 
-	int spriteDim = (obSel >> 5) & 0x7;
+	const int spriteDim = (obSel >> 5) & 0x7;
+	const unsigned int OAMBase = (obSel & 0x07) << 13;
 
-	// 4 - 3   Gap between OBJ 0FFh and 100h(0 = None) (4K - word steps) (8K - byte steps)
-	int spriteGap = (obSel >> 3) & 0x03;
-	if (spriteGap != 0)
+	// 1) range evaluation: the sprites on this line, in OAM order from the first sprite (priority rotation),
+	//    at most 32: the next ones are dropped and set "range over"
+	struct lineSprite { int x, y, w, h; unsigned char byte3, byte4; };
+	lineSprite found[32];
+	int numFound = 0;
+	const unsigned int firstSprite = oamPriRot ? ((OAMAddr >> 2) & 0x7f) : 0;
+
+	for (unsigned int i = 0;i < 128;i++)
 	{
-		int err = 1; err = 2;
+		const unsigned int sprNum = (firstSprite + i) & 0x7f;
+		const unsigned char attr = (OAM[512 + (sprNum / 4)] >> ((sprNum % 4) * 2)) & 0b11;
+		const int w = spriteDimensions[spriteDim][(attr >> 1) & 1][0];
+		const int h = spriteDimensions[spriteDim][(attr >> 1) & 1][1];
+		int x = OAM[sprNum * 4];
+		if (attr & 0x01) x -= 256;
+		const int y = OAM[(sprNum * 4) + 1];
+
+		if (((scanlinenum - y) & 0xff) >= h) continue;
+		// off screen horizontally: not counted (X=-256 is, a hardware quirk)
+		if ((x <= -w) && (x != -256)) continue;
+
+		if (numFound == 32)
+		{
+			stat77RangeOver = true;
+			spriteRangeOverLines++;
+			break;
+		}
+		found[numFound++] = { x, y, w, h, OAM[(sprNum * 4) + 2], OAM[(sprNum * 4) + 3] };
 	}
 
-	for (unsigned int sprNum = 0; sprNum <128; sprNum++)
+	// 2) time evaluation and drawing: the 8 pixel slivers of the found sprites are fetched from the last sprite found
+	//    back to the first, at most 34 (the next ones are dropped and set "time over"). Drawing in the same order,
+	//    the sprites found first (lower OAM index) end up on top
+	int slivers = 0;
+	for (int s = numFound - 1;s >= 0;s--)
 	{
-		unsigned int spriteNumber = 127-sprNum;
-		if (oamPriRot) spriteNumber = (((OAMAddr >> 2) & 0x7f) + 127-sprNum) & 0x7f;
+		const lineSprite& spr = found[s];
+		const int tileNr = ((spr.byte4 & 1) << 8) | spr.byte3;
+		const bool yFlip = (spr.byte4 & 0x80) != 0;
+		const bool xFlip = (spr.byte4 & 0x40) != 0;
+		const int paletteNum = (spr.byte4 >> 1) & 0b111;
+		const unsigned char priority = (spr.byte4 >> 4) & 0b11;
 
-		const unsigned char byte1 = OAM[(spriteNumber * 4)];
-		const unsigned char byte2 = OAM[(spriteNumber * 4) + 1];
-		const unsigned char byte3 = OAM[(spriteNumber * 4) + 2];
-		const unsigned char byte4 = OAM[(spriteNumber * 4) + 3];
-		const unsigned char attr = (OAM[512 + (spriteNumber / 4)] >> ((spriteNumber % 4) * 2)) & 0b11;
+		int row = (scanlinenum - spr.y) & 0xff;
+		if (yFlip) row = spr.h - 1 - row;
 
-		int x_pos = byte1;
-		int y_pos = byte2;
-		int tile_nr = ((byte4 & 1) << 8) | byte3;
-		int y_flip = byte4 >> 7;
-		int x_flip = (byte4 >> 6) & 1;
-		int paletteNum = (byte4 >> 1) & 0b111;
-		unsigned char priority = (byte4 >> 4) & 0b11;
-
-		if (attr & 0x01) x_pos -= 256;
-
-		const int spriteDimX = spriteDimensions[spriteDim][(attr >> 1) & 1][0];
-		const int spriteDimY = spriteDimensions[spriteDim][(attr >> 1) & 1][1];
-
-		const unsigned int OAMBase = (obSel & 0x07)<<13;
-
-		int ybase = 0; int yend = spriteDimY; int yinc = 1;
-
-		for (int y = ybase;y != yend;y += yinc)
+		for (int col = 0;col < spr.w / 8;col++)
 		{
-			int realy = y;
-			if (y_flip) realy = spriteDimY - y - 1;
+			// sliver of the sprite at screen column col: its data column is mirrored with X flip
+			const int screenX = spr.x + col * 8;
+			if ((screenX <= -8) || (screenX >= 256)) continue;
 
-			if (((y_pos + realy)&0xff) == scanlinenum)
+			if (slivers == 34)
 			{
-				for (int x = 0;x != spriteDimX; x += 1)
-				{
-					const unsigned char shift_x = 7 - (x % 8);
-					unsigned int tile_address = OAMBase + ((((tile_nr) + x / 8) * 0x10 + (y % 8) + (y / 8 * 0x100)));
-					if (tile_nr&0x100)
-					{
-						tile_address += (((obSel & 0x18)) << 9);
-					}
+				stat77TimeOver = true;
+				spriteTimeOverLines++;
+				return;
+			}
+			slivers++;
 
-					const unsigned char b_1 = vram[tile_address&0x7fff] & 0xff;
-					const unsigned char b_2 = vram[tile_address & 0x7fff] >> 8;
-					const unsigned char b_3 = vram[(tile_address + 8) & 0x7fff] & 0xff;
-					const unsigned char b_4 = vram[(tile_address + 8) & 0x7fff] >> 8;
+			const int dataCol = xFlip ? (spr.w / 8 - 1 - col) : col;
+			// the column adds to the low 4 bits of the tile number, the row to the high ones, each wrapping on its own
+			const int tile = (tileNr & 0x100) | (((tileNr & 0xf0) + (row / 8) * 0x10) & 0xf0) | ((tileNr + dataCol) & 0x0f);
+			unsigned int tileAddress = OAMBase + tile * 0x10 + (row % 8);
+			if (tile & 0x100) tileAddress += (obSel & 0x18) << 9;
 
-					const unsigned short int pixPalIdx = ((b_1 >> shift_x) & 1) +
-						(2 * ((b_2 >> shift_x) & 1)) +
-						(4 * ((b_3 >> shift_x) & 1)) +
-						(8 * ((b_4 >> shift_x) & 1));
+			const unsigned char b_1 = vram[tileAddress & 0x7fff] & 0xff;
+			const unsigned char b_2 = vram[tileAddress & 0x7fff] >> 8;
+			const unsigned char b_3 = vram[(tileAddress + 8) & 0x7fff] & 0xff;
+			const unsigned char b_4 = vram[(tileAddress + 8) & 0x7fff] >> 8;
 
-					int realx = x;
-					if (x_flip) realx = spriteDimX - x - 1;
-					int theEx = (x_pos + realx);
-					//if (theEx >= 256) theEx %= 256;
-					unsigned int pixaddr = (theEx + (scanlinenum * ppuResolutionX)) * 4;
-					if ((pixaddr >= 0) && (pixaddr < (ppuResolutionX * ppuResolutionY * 4)))
-					{
-						if ( ((theEx >= 0) && (theEx < 256)) && (pixPalIdx != 0) )
-						{
-							unsigned char* pObjColorAppo = &objColorAppo[theEx * 4];
-							unsigned char* pObjPriAppo = &objPriorityAppo[theEx];
-							unsigned char* pObjPaletteAppo = &objPaletteAppo[theEx];
-							bool* pObjTranspAppo = &objIsTransparentAppo[theEx];
+			for (int px = 0;px < 8;px++)
+			{
+				const int theEx = screenX + px;
+				if ((theEx < 0) || (theEx >= 256)) continue;
 
-							unsigned int realColIdx = 128 + (paletteNum * 16) + pixPalIdx;
-							*pObjColorAppo = palarrLookup[(realColIdx * 3) + 0]; pObjColorAppo++;
-							*pObjColorAppo = palarrLookup[(realColIdx * 3) + 1]; pObjColorAppo++;
-							*pObjColorAppo = palarrLookup[(realColIdx * 3) + 2]; pObjColorAppo++;
-							
-							*pObjColorAppo = 0xff; pObjColorAppo++;
-							*pObjPriAppo = priority; 
-							*pObjTranspAppo = false; 
-							*pObjPaletteAppo = (unsigned char)paletteNum;
-						}
-						// transparent pixels leave the pixel (and its priority) of the sprites below untouched
-					}
-				}
+				const int shift = xFlip ? px : (7 - px);
+				const unsigned short int pixPalIdx = ((b_1 >> shift) & 1) + (2 * ((b_2 >> shift) & 1)) + (4 * ((b_3 >> shift) & 1)) + (8 * ((b_4 >> shift) & 1));
+
+				// transparent pixels leave the pixel (and its priority) of the sprites below untouched
+				if (pixPalIdx == 0) continue;
+
+				const unsigned int realColIdx = 128 + (paletteNum * 16) + pixPalIdx;
+				unsigned char* pObjColorAppo = &objColorAppo[theEx * 4];
+				pObjColorAppo[0] = palarrLookup[(realColIdx * 3) + 0];
+				pObjColorAppo[1] = palarrLookup[(realColIdx * 3) + 1];
+				pObjColorAppo[2] = palarrLookup[(realColIdx * 3) + 2];
+				pObjColorAppo[3] = 0xff;
+				objPriorityAppo[theEx] = priority;
+				objIsTransparentAppo[theEx] = false;
+				objPaletteAppo[theEx] = (unsigned char)paletteNum;
 			}
 		}
 	}
@@ -2214,6 +2222,8 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 		{
 			scanline = 0;
 			mosaicStartLine = 1;
+			stat77RangeOver = false;
+			stat77TimeOver = false;
 			theMMU.clearNMIFlag();
 			theMMU.resetHDMA(false);
 			frameEnded = true;

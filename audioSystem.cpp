@@ -58,9 +58,8 @@ audioSystem::audioSystem()
 	BASS_GetInfo(&info);
 	sampleRate = (float)info.freq;
 
-	// fixed ratio between APU steps and DSP output samples: exactly sampleRate/framesPerSecond samples per emulated frame.
-	// Changing it at runtime would change the music tempo, so the emulation is paced on the audio queue instead (see main loop)
-	internalAudioInc = 9.4f * sampleRate / apuStepsPerSecond;
+	// the DSP output (32kHz) is resampled to this rate (pushDSPSample): sampleRate/framesPerSecond samples per emulated frame.
+	// The emulation is paced on the audio queue (see main loop), so the music tempo doesn't depend on the display
 
 	stream = BASS_StreamCreate(info.freq, 2, BASS_SAMPLE_FLOAT, (STREAMPROC*)StreamProc, NULL);
 	BASS_ChannelPlay(stream, FALSE);
@@ -102,6 +101,10 @@ void audioSystem::flush()
 {
 	std::lock_guard<std::mutex> lock(audioQueueMutex);
 	audioQueue.clear();
+
+	// and the resampler history, so nothing of the old audio is interpolated with the new one
+	for (int i = 0;i < 4;i++) { histL[i] = 0.0f; histR[i] = 0.0f; }
+	resamplePos = 0.0;
 }
 
 audioSystem::~audioSystem()

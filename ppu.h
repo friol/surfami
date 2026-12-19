@@ -296,6 +296,14 @@ public:
 
 	unsigned char m_stat78 = 0;
 
+	// 213Eh STAT77: more than 32 sprites on a line (range over), more than 34 sprite slivers (time over).
+	// Cleared at the start of every frame
+	bool stat77RangeOver = false;
+	bool stat77TimeOver = false;
+	unsigned int spriteRangeOverLines = 0; // lines with too many sprites / slivers so far (tests and diagnostics)
+	unsigned int spriteTimeOverLines = 0;
+	unsigned char readSTAT77() { return (stat77TimeOver ? 0x80 : 0) | (stat77RangeOver ? 0x40 : 0) | (openBus & 0x10) | 0x01; }
+
 	void powerOn();
 	void serialize(stateSerializer& s);
 

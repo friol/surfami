@@ -84,6 +84,56 @@ Country (also implies PAL/NTSC) (FFD9h)
   11h U  Australia                (PAL)
 */
 
+// cartridge chipset byte ($FFD6): low nibble ROM/RAM/battery/coprocessor, high nibble which coprocessor.
+// $Fx chipsets: the custom chip is in $FFBF. The DSP variants share the chipset value, the title tells them apart
+std::string romLoader::detectCoprocessor(unsigned char chipType, unsigned char customChip, const std::string& title)
+{
+	// low nibble 0-2: ROM only, ROM+RAM, ROM+RAM+battery
+	if ((chipType & 0x0f) < 3) return "";
+
+	switch (chipType >> 4)
+	{
+		case 0x0:
+			if (title.find("DUNGEON MASTER") != std::string::npos) return "DSP-2";
+			if (title.find("TOP GEAR 3000") != std::string::npos || title.find("PLANETS CHAMP TG3000") != std::string::npos) return "DSP-4";
+			if (title.find("SD") == 0 && title.find("GX") != std::string::npos) return "DSP-3";
+			return "DSP-1";
+		case 0x1: return "SuperFX";
+		case 0x2: return "OBC-1";
+		case 0x3: return "SA-1";
+		case 0x4: return "S-DD1";
+		case 0x5: return "S-RTC";
+		case 0xe: return (chipType == 0xe3) ? "Super Game Boy" : "Satellaview";
+		case 0xf:
+			switch (customChip)
+			{
+				case 0x00: return "SPC7110";
+				case 0x01: return "ST010/ST011";
+				case 0x02: return "ST018";
+				case 0x10: return "Cx4";
+			}
+			return "custom chip";
+	}
+	return "unknown coprocessor";
+}
+
+// DSP-1: the NEC uPD7725 runs its own firmware, which must be in roms/ (like the SPC700 boot ROM)
+bool romLoader::loadDSP1(mmu& theMMU, bool isHirom, size_t romSize, std::vector<std::string>& loadLog)
+{
+	auto dsp = std::make_unique<necdsp>();
+	std::string errorMsg;
+	if (!dsp->loadFirmware("roms/dsp1b.rom", errorMsg) && !dsp->loadFirmware("roms/dsp1.rom", errorMsg))
+	{
+		loadLog.push_back("DSP-1 firmware missing: put dsp1b.rom (8192 bytes) in the roms folder");
+		return false;
+	}
+
+	const int mapping = isHirom ? 3 : ((romSize > 0x100000) ? 2 : 1);
+	theMMU.attachDSP(std::move(dsp), mapping);
+	loadLog.push_back("DSP-1 firmware loaded");
+	return true;
+}
+
 void romLoader::checkRomType(std::vector<unsigned char>* romContents, bool& isHirom, int& standard, std::vector<std::string>& loadLog, unsigned int& sramSz)
 {
 	if (romContents->size() <= 0x8000)
@@ -120,7 +170,32 @@ void romLoader::checkRomType(std::vector<unsigned char>* romContents, bool& isHi
 	loadLog.push_back("LoRom title:[" + loromTitle + "]");
 	loadLog.push_back("HiRom title:["+hiromTitle+"]");
 
-	if (numAlnumHirom > numAlnumLorom) 
+	// score of the two possible headers (LoROM at 7FC0, HiROM at FFC0): checksum and its complement, map mode byte
+	// consistent with the position, reset vector in ROM. The readable title only breaks ties (japanese titles
+	// in kana have no alphanumeric characters)
+	auto headerScore = [&](unsigned int base, bool hirom)
+	{
+		const std::vector<unsigned char>& r = *romContents;
+		int score = 0;
+		const unsigned int checksum = r[base + 0x1e] | (r[base + 0x1f] << 8);
+		const unsigned int complement = r[base + 0x1c] | (r[base + 0x1d] << 8);
+		if ((checksum ^ complement) == 0xffff) score += 4;
+		const unsigned char mapMode = r[base + 0x15] & 0xef; // without the FastROM bit
+		if (mapMode == (hirom ? 0x21 : 0x20)) score += 2;
+		const unsigned int reset = r[base + 0x3c] | (r[base + 0x3d] << 8);
+		if (reset >= 0x8000) score += 1;
+		return score;
+	};
+	int loromScore = headerScore(0x7fc0, false);
+	int hiromScore = (romContents->size() > 0xffff) ? headerScore(0xffc0, true) : -1;
+	if (loromScore == hiromScore)
+	{
+		if (numAlnumHirom > numAlnumLorom) hiromScore++;
+		else loromScore++;
+	}
+	loadLog.push_back("Header score: LoRom " + std::to_string(loromScore) + ", HiRom " + std::to_string(hiromScore));
+
+	if (hiromScore > loromScore)
 	{
 		loadLog.push_back("ROM seems HiRom");
 		isHirom = true;
@@ -149,6 +224,12 @@ void romLoader::checkRomType(std::vector<unsigned char>* romContents, bool& isHi
 	{
 		loadLog.push_back("Header says it's HiROM");
 	}
+
+	// coprocessor in the cartridge (chipset byte, and the custom chip byte for the $Fx chipsets)
+	std::string title;
+	for (unsigned int i = 0;i < 21;i++) title += (char)(*romContents)[0xffc0 + romAdder + i];
+	coprocessor = detectCoprocessor((*romContents)[0xffd6 + romAdder], (*romContents)[0xffbf + romAdder], title);
+	if (!coprocessor.empty()) loadLog.push_back("Coprocessor: " + coprocessor);
 
 	// SRAM size
 	unsigned char sramSize = (*romContents)[0xffd8 + romAdder];
@@ -309,6 +390,10 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 		theMMU.hasSram(sramFileName, (unsigned int)sramData.size());
 		theMMU.loadSram(sramData);
 	}
+
+	// coprocessor: only the DSP-1 is emulated, the game won't work with the others
+	if (coprocessor == "DSP-1") coprocessorSupported = loadDSP1(theMMU, isHirom, romContents.size(), loadLog);
+	else coprocessorSupported = coprocessor.empty();
 
 	// RESET (emulation)	0xFFFC / 0xFFFD
 	int loReset = theMMU.read8(0xfffc);

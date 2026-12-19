@@ -34,7 +34,6 @@ public:
 	// The main loop emulates one video frame at a time and runs the APU for the same master clocks, so audio and video
 	// keep the hardware ratio
 	static constexpr double spcClock = 1024000.0;
-	static constexpr float apuStepsPerSecond = (float)(spcClock / 2);
 	static inline double masterClock = 21477272.0;  // NTSC; 21281370 PAL
 	static inline float framesPerSecond = 60.0f;    // video frames per second: ~60 NTSC (262 lines), ~50 PAL (312 lines)
 	static void setVideoStandard(int standard)
@@ -46,12 +45,48 @@ public:
 
 	bool audioSystemInited = false;
 	float sampleRate = 0;
-	float internalAudioInc = 1.0;
+
+	// the S-DSP produces 32000 samples per second
+	static constexpr double dspSampleRate = 32000.0;
 
 	audioSystem();
 	void setAudioOutput(bool v) { outputAudio = v; }
 	void setFastForward(bool v) { fastForward = v; }
 	void feedAudiobuf(float l, float r);
+
+	// a DSP sample (32kHz): resampled to sampleRate with a 4 point Hermite interpolation, the result goes to feedAudiobuf
+	void pushDSPSample(short int l, short int r)
+	{
+		for (int i = 0;i < 3;i++) { histL[i] = histL[i + 1]; histR[i] = histR[i + 1]; }
+		histL[3] = l / 32768.0f;
+		histR[3] = r / 32768.0f;
+
+		// output samples between histX[1] and histX[2] (one input sample of latency)
+		const double step = dspSampleRate / sampleRate;
+		while (resamplePos < 1.0)
+		{
+			const float t = (float)resamplePos;
+			feedAudiobuf(hermite(histL, t), hermite(histR, t));
+			resamplePos += step;
+		}
+		resamplePos -= 1.0;
+	}
+
+private:
+
+	float histL[4] = {}, histR[4] = {};
+	double resamplePos = 0.0;
+
+	static float hermite(const float* x, float t)
+	{
+		const float c1 = 0.5f * (x[2] - x[0]);
+		const float c2 = x[0] - 2.5f * x[1] + 2.0f * x[2] - 0.5f * x[3];
+		const float c3 = 0.5f * (x[3] - x[0]) + 1.5f * (x[1] - x[2]);
+		const float y = ((c3 * t + c2) * t + c1) * t + x[1];
+		return (y > 1.0f) ? 1.0f : ((y < -1.0f) ? -1.0f : y);
+	}
+
+public:
 	unsigned int getQueuedFrames();
 	void flush();
 	~audioSystem();
