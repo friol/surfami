@@ -58,6 +58,14 @@ private:
 	unsigned char portsFromCPU[4];
 	unsigned char portsFromSPC[4];
 
+	// an instruction is executed all at once, at its first cycle, but it writes the ports on its last cycle: the CPU sees
+	// the previous value until then (master clocks). Handshakes with tight timing depend on it (Star Ocean sample upload)
+	unsigned char portsFromSPCPrev[4] = {};
+	double portVisibleAt[4] = {};
+	unsigned char portsWritten = 0; // ports written by the current instruction
+	double instructionStart = 0.0;  // master clock of the current instruction
+	double cpuTime = 0.0;           // master clock of the current CPU access
+
 	spc700Timer timer[3];
 
 	unsigned char bootRom[64];
@@ -197,6 +205,14 @@ public:
 	void testMMUWrite8(unsigned int addr, unsigned char val);
 
 	int stepOne();
+
+	// timing of the port writes (see portVisibleAt), in master clocks: set by frameRunner around stepOne
+	void setCPUTime(double t) { cpuTime = t; }
+	void beginInstruction(double start) { instructionStart = start; portsWritten = 0; }
+	void endInstruction(double lastCycle)
+	{
+		for (int i = 0; i < 4; i++) if (portsWritten & (1 << i)) portVisibleAt[i] = lastCycle;
+	}
 	void setState(unsigned short int initialPC, unsigned char initialA, unsigned char initialX, unsigned char initialY,
 		unsigned short int initialSP, unsigned char initialFlags);
 	void useTestMMU();

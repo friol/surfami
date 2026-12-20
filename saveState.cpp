@@ -7,7 +7,7 @@
 
 // file layout: stateFileHeader, then the zlib-compressed state
 // bump the version every time a serialize() changes
-static const unsigned int stateFileVersion = 7;
+static const unsigned int stateFileVersion = 8;
 
 struct stateFileHeader
 {
@@ -30,6 +30,14 @@ static void serializeMachine(stateSerializer& s, cpu5a22& theCPU, mmu& theMMU, p
 	thePPU.serialize(s);
 	theAPU.serialize(s);
 	s.io(totCPUCycles);
+}
+
+bool isStateFileCompatible(const std::string& fileName)
+{
+	std::ifstream fin(fileName, std::ios::binary);
+	stateFileHeader header;
+	if (!fin.read((char*)&header, sizeof(header))) return false;
+	return (memcmp(header.magic, "SFST", 4) == 0) && (header.version == stateFileVersion);
 }
 
 bool saveStateToFile(const std::string& fileName, cpu5a22& theCPU, mmu& theMMU, ppu& thePPU, apu& theAPU, unsigned long int& totCPUCycles, std::string& errorMsg)

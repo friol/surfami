@@ -22,6 +22,7 @@ void mmu::powerOn()
 	memset(snesRAM, 0, 0x1000000);
 
 	nmiFlag = false;
+	nmiFlagReadEarly = false;
 	nmiTimen = 0;
 	vIrqEnabled = false;
 	vIrqTimer = 0;
@@ -64,6 +65,7 @@ void mmu::powerOn()
 	dspMapping = 0;
 	dspLastClock = 0;
 	gsu.reset();
+	sdd1Chip.reset();
 	gsuLastClock = 0;
 	if (pCPU) pCPU->setCartridgeIRQ(false);
 }
@@ -77,6 +79,7 @@ void mmu::serialize(stateSerializer& s)
 	if (hasSRAM) s.ioBytes(sram.data(), sram.size());
 
 	s.io(nmiFlag);
+	s.io(nmiFlagReadEarly);
 	s.io(nmiTimen);
 	s.io(vIrqEnabled);
 	s.io(vIrqTimer);
@@ -101,6 +104,7 @@ void mmu::serialize(stateSerializer& s)
 
 	// the same ROM is loaded when a state is restored, so the DSP is there in both cases
 	if (dsp) dsp->serialize(s);
+	if (sdd1Chip) sdd1Chip->serialize(s);
 	if (gsu)
 	{
 		gsu->serialize(s);
@@ -264,6 +268,52 @@ bool mmu::gsuWrite(unsigned int address, unsigned char val)
 		return true;
 	}
 	return false;
+}
+
+// S-DD1 cartridge, CPU side: 00-3F/80-BF:4800-4807 registers, 00-3F/80-BF:8000-FFFF and C0-FF ROM
+bool mmu::sdd1Read(unsigned int address, unsigned char& val)
+{
+	if (!sdd1Chip) return false;
+	const unsigned char bank = (unsigned char)(address >> 16);
+	const unsigned short int adr = address & 0xffff;
+
+	if ((bank & 0x40) == 0)
+	{
+		if (sdd1Chip->isRegister(adr))
+		{
+			val = sdd1Chip->readRegister(adr);
+			return true;
+		}
+		if (adr >= 0x8000)
+		{
+			val = sdd1Chip->read(address);
+			return true;
+		}
+		return false;
+	}
+	if (bank >= 0xc0)
+	{
+		val = sdd1Chip->read(address);
+		return true;
+	}
+	return false;
+}
+
+// registers 4800h-4807h; the DMA source address and size registers (43x2h-43x6h) are watched, then written as usual
+bool mmu::sdd1Write(unsigned int address, unsigned char val)
+{
+	if (!sdd1Chip) return false;
+	const unsigned char bank = (unsigned char)(address >> 16);
+	const unsigned short int adr = address & 0xffff;
+	if (bank & 0x40) return bank >= 0xc0; // ROM
+
+	if (sdd1Chip->isRegister(adr))
+	{
+		sdd1Chip->writeRegister(adr, val);
+		return true;
+	}
+	if ((adr >= 0x4300) && (adr < 0x4380) && ((adr & 0x0f) >= 2) && ((adr & 0x0f) <= 6)) sdd1Chip->watchDMARegister(adr, val);
+	return adr >= 0x8000; // ROM
 }
 
 void mmu::checkVIRQEnabledMidScanline(bool wasActive)
@@ -590,6 +640,12 @@ void mmu::write8(unsigned int address, unsigned char val)
 		cpuOpenBus = val;
 		dspCatchUp();
 		if (!dspSR) dsp->writeDR(val); // SR is read only
+		return;
+	}
+
+	if (sdd1Write(address, val))
+	{
+		cpuOpenBus = val;
 		return;
 	}
 
@@ -1125,6 +1181,7 @@ unsigned char mmu::readBus(unsigned int address)
 
 	unsigned char gsuVal = 0;
 	if (gsuRead(address, gsuVal)) return gsuVal;
+	if (sdd1Read(address, gsuVal)) return gsuVal;
 
 	unsigned char bank_nr = (unsigned char)(address >> 16);
 	unsigned short int adr = address & 0xffff;
@@ -1295,7 +1352,14 @@ unsigned char mmu::readBus(unsigned int address)
 		else if (adr == 0x4210)
 		{
 			// RDNMI: bit 7 NMI flag (cleared by the read), bits 6-4 open bus, bits 3-0 CPU version (2)
+			// the vblank can start during this instruction, before this access: the flag is seen (and cleared) now.
+			// Without this a loop polling RDNMI would never see it when the NMI handler reads RDNMI too
 			bool res = nmiFlag;
+			if (!res && !nmiFlagReadEarly && pPPU->vblankStartsWithin(getElapsedInInstruction()))
+			{
+				res = true;
+				nmiFlagReadEarly = true;
+			}
 			if (res)
 			{
 				nmiFlag = false;

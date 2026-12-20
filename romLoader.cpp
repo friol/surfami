@@ -414,11 +414,16 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 		theMMU.loadSram(sramData);
 	}
 
-	// coprocessors: DSP-1 and SuperFX are emulated, the game won't work with the others
+	// coprocessors: DSP-1, SuperFX and S-DD1 are emulated, the game won't work with the others
 	if (coprocessor == "DSP-1") coprocessorSupported = loadDSP1(theMMU, isHirom, romContents.size(), loadLog);
 	else if (isSuperFX)
 	{
 		theMMU.attachSuperFX(romContents);
+		coprocessorSupported = true;
+	}
+	else if (coprocessor == "S-DD1")
+	{
+		theMMU.attachSDD1(romContents);
 		coprocessorSupported = true;
 	}
 	else coprocessorSupported = coprocessor.empty();

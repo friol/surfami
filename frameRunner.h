@@ -33,14 +33,20 @@ private:
 	// runs the APU up to the master clock "until"
 	void syncAPU(long long until, apu& theAPU, audioSystem& theAudioSys)
 	{
+		theAPU.setCPUTime((double)until);
 		if (until <= apuClock) return;
-		spcCyclesDue += (until - apuClock) * audioSystem::spcClock * spcClockScale / audioSystem::masterClock;
+		const double masterPerSpcCycle = audioSystem::masterClock / (audioSystem::spcClock * spcClockScale);
+		spcCyclesDue += (until - apuClock) / masterPerSpcCycle;
 		apuClock = until;
 
 		while (spcCyclesDue > 0.0)
 		{
+			// the instruction starts spcCyclesDue cycles before "until"; its port writes happen on its last cycle
+			const double start = (double)until - spcCyclesDue * masterPerSpcCycle;
+			theAPU.beginInstruction(start);
 			int spcCycles = theAPU.stepOne();
 			if (spcCycles <= 0) spcCycles = 2; // unknown opcode (logged): keep the clocks going
+			theAPU.endInstruction(start + (spcCycles - 1) * masterPerSpcCycle);
 			spcCyclesDue -= spcCycles;
 
 			spcCyclesToStep += spcCycles;

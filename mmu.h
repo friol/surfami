@@ -13,6 +13,7 @@
 #include <memory>
 #include "necdsp.h"
 #include "superfx.h"
+#include "sdd1.h"
 #include "ppu.h"
 #include "apu.h"
 #include "cpu5a22.h"
@@ -57,6 +58,7 @@ private:
 	unsigned char* snesRAM;
 
 	bool nmiFlag = false;
+	bool nmiFlagReadEarly = false; // RDNMI read the flag set during the current instruction, before the PPU got there
 	unsigned char nmiTimen = 0;
 
 	bool vIrqEnabled = false;
@@ -163,6 +165,11 @@ private:
 	bool gsuRead(unsigned int address, unsigned char& val);
 	bool gsuWrite(unsigned int address, unsigned char val);
 
+	// S-DD1: maps the ROM (bank windows) and decompresses the data read by the DMA channels it arms
+	std::unique_ptr<sdd1> sdd1Chip;
+	bool sdd1Read(unsigned int address, unsigned char& val);
+	bool sdd1Write(unsigned int address, unsigned char val);
+
 	// CPU data bus (MDR): last value read or written, returned when reading unmapped addresses
 	unsigned char cpuOpenBus = 0;
 	static bool isOpenBusAddress(unsigned short int adr);
@@ -192,6 +199,11 @@ public:
 		gsu = std::make_unique<superfx>();
 		gsu->attach(romImage, sram.data(), sramSize);
 		gsuLastClock = 0;
+	}
+	void attachSDD1(const std::vector<unsigned char>& romImage)
+	{
+		sdd1Chip = std::make_unique<sdd1>();
+		sdd1Chip->attach(romImage);
 	}
 	// coprocessors running on their own (SuperFX) catch up to the master clock "now"
 	void syncCoprocessors(long long now) { if (gsu) gsuRunUntil(now); }
@@ -233,11 +245,12 @@ public:
 	void executeHDMA();
 
 	bool isVblankNMIEnabled() { return ((nmiTimen & 0x80) == 0x80); }
-	void setNMIFlag() { nmiFlag = true; }
+	// a RDNMI read in the instruction during which the vblank started has already taken (and cleared) the flag
+	void setNMIFlag() { if (nmiFlagReadEarly) nmiFlagReadEarly = false; else nmiFlag = true; }
 	// joypad auto read (at vblank start, if enabled in $4200): it clocks out all the bits of the serial port,
 	// so manual reads of $4016 without a new latch return 1
 	void autoJoypadRead() { if (nmiTimen & 0x01) latchedState = 0xffff; }
-	void clearNMIFlag() { nmiFlag = false; }
+	void clearNMIFlag() { nmiFlag = false; nmiFlagReadEarly = false; }
 	void setStandard(int val) { standard = val; pPPU->setStandard(val); }
 	void setHiRom(bool val) { isHiRom = val; }
 

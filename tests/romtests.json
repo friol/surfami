@@ -20,6 +20,7 @@
     { "name": "panel-de-pon", "rom": "Panel de Pon (J).smc", "note": "LoROM with a kana title (header detection)" },
     { "name": "yoshis-island", "rom": "Super Mario World 2 - Yoshi's Island (E) (M3) (V1.1).smc", "note": "SuperFX (GSU-2)", "frames": 2400, "checkpoints": [ 300, 600, 1200, 1800, 2400 ], "input": "700:start:4,900:start:4,1100:a:4,1300:a:4,1500:start:4,1700:a:4" },
     { "name": "snes-test", "rom": "SNES Test Program (U).smc", "note": "Nintendo test cartridge" },
+    { "name": "sfa2", "rom": "Street Fighter Alpha 2.7z|Street Fighter Alpha 2 (U) [!].smc", "note": "S-DD1 decompression" },
     { "name": "aero-the-acro-bat-e", "rom": "Aero the Acro-Bat (E).smc", "full": true },
     { "name": "aladdin-e", "rom": "Aladdin (E).smc", "full": true },
     { "name": "bahamut-lagoon-j", "rom": "Bahamut Lagoon (J) [!].smc", "full": true },

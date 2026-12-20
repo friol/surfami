@@ -116,6 +116,10 @@ void apu::reset()
 {
 	//glbTheLogger.logMsg("APU reset");
 
+	for (int i = 0; i < 4; i++) portVisibleAt[i] = 0.0;
+	instructionStart = 0.0;
+	cpuTime = 0.0;
+
 	regA = 0;
 	regX = 0;
 	regY = 0;
@@ -354,6 +358,11 @@ void apu::writeToDSPRegister(unsigned char val)
 		//glbTheLogger.logMsg("apu::dsp::write [" + strstrVal.str() + "] to EVOL (R)");
 		echoVolRight = (signed char)val;
 	}
+	else if (dspSelectedRegister == 0x0d)
+	{
+		// EFB - echo feedback volume
+		feedbackVolume = (signed char)val;
+	}
 	else if (dspSelectedRegister == 0x4c)
 	{
 		//glbTheLogger.logMsg("apu::dsp::write [" + strstrVal.str() + "] to KEYON");
@@ -506,7 +515,11 @@ unsigned char apu::externalRead8(unsigned int address)
 	if ((address == 0x2140) || (address == 0x2141) || (address == 0x2142) || (address == 0x2143))
 	{
 		// 2140/1/2/3h - APUI00 - Main CPU to Sound CPU Communication Port 0/1/2/3 (R / W)
-		unsigned char value = portsFromSPC[address-0x2140];
+		const int port = address - 0x2140;
+		unsigned char value = portsFromSPC[port];
+		// written by the SPC700 in an instruction that has not reached its last cycle yet
+		// (the distance check ignores visibility times of another timeline, e.g. after loading a state)
+		if ((cpuTime < portVisibleAt[port]) && ((portVisibleAt[port] - cpuTime) < 1000.0)) value = portsFromSPCPrev[port];
 		return value;
 	}
 
@@ -524,6 +537,8 @@ void apu::externalWrite8(unsigned int address, unsigned char val)
 
 unsigned char apu::internalRead8(unsigned int address)
 {
+	// the 64K address space wraps (e.g. the operand of an instruction at $FFFF is at $0000)
+	address &= 0xffff;
 	if ((address >= 0xf4) && (address <= 0xf7))
 	{
 		return portsFromCPU[address - 0xf4];
@@ -577,6 +592,8 @@ unsigned char apu::internalRead8(unsigned int address)
 
 void apu::internalWrite8(unsigned int address, unsigned char val)
 {
+	// the 64K address space wraps (e.g. the operand of an instruction at $FFFF is at $0000)
+	address &= 0xffff;
 	if (address == 0xf0)
 	{
 		// 00F0h - TEST - Testing functions (W)
@@ -585,7 +602,10 @@ void apu::internalWrite8(unsigned int address, unsigned char val)
 	}
 	else if ((address >= 0xf4) && (address <= 0xf7))
 	{
-		portsFromSPC[address - 0xf4]=val;
+		const int port = address - 0xf4;
+		if (instructionStart >= portVisibleAt[port]) portsFromSPCPrev[port] = portsFromSPC[port];
+		portsFromSPC[port] = val;
+		portsWritten |= (unsigned char)(1 << port);
 	}
 	else if (address == 0xf1)
 	{

@@ -50,7 +50,7 @@
 
 #pragma comment(lib, "windowscodecs.lib")
 
-const  char* g_surfamiVersion = "1.2.0";
+const  char* g_surfamiVersion = "1.3.0";
 
 struct WGL_WindowData { HDC hDC; };
 
@@ -91,6 +91,7 @@ static bool isStatusMsgVisible()
 // state slots shown as squares side by side (filled = a saved state exists, empty = free) on the SNES TV window and in
 // fullscreen: for a few seconds after a game is loaded and after every save/load state (that slot is highlighted)
 static bool             g_slotFull[g_numStateSlots] = {};
+static bool             g_slotIncompatible[g_numStateSlots] = {}; // saved by another surFami version: can't be loaded
 static int              g_slotLast = -1;            // slot used by the last save/load, -1 after loading a game
 static std::chrono::steady_clock::time_point g_slotsTime;
 static bool             g_slotsRequested = false;
@@ -101,7 +102,21 @@ static void showStateSlots(int lastSlot)
     for (int slot = 1;slot <= g_numStateSlots;slot++)
     {
         std::error_code ec;
-        g_slotFull[slot - 1] = std::filesystem::exists("states\\" + g_romBaseName + ".ss" + std::to_string(slot), ec);
+        const std::string fileName = "states\\" + g_romBaseName + ".ss" + std::to_string(slot);
+        g_slotFull[slot - 1] = std::filesystem::exists(fileName, ec);
+        g_slotIncompatible[slot - 1] = g_slotFull[slot - 1] && !isStateFileCompatible(fileName);
+    }
+    // at game start the slots are shown only if there is a state that can be loaded
+    if (lastSlot == -1)
+    {
+        bool anyLoadable = false;
+        for (int i = 0; i < g_numStateSlots; i++) if (g_slotFull[i] && !g_slotIncompatible[i]) anyLoadable = true;
+        if (!anyLoadable)
+        {
+            g_slotsRequested = false;
+            g_slotsTime = std::chrono::steady_clock::time_point();
+            return;
+        }
     }
     g_slotLast = lastSlot;
     g_slotsNumbers = (lastSlot != -1) || (std::find(g_slotFull, g_slotFull + g_numStateSlots, true) != g_slotFull + g_numStateSlots);
@@ -135,6 +150,16 @@ static ImVec2 drawStateSlots(ImDrawList* drawList, ImVec2 pos, float squareSize)
 
         drawList->AddRectFilled(p0, p1, g_slotFull[i] ? IM_COL32(60, 200, 90, a(230)) : IM_COL32(0, 0, 0, a(140)), squareSize * 0.12f);
         drawList->AddRect(p0, p1, used ? IM_COL32(255, 220, 0, a(255)) : IM_COL32(220, 220, 220, a(200)), squareSize * 0.12f, 0, used ? border * 2.0f : border);
+
+        // a state of another surFami version: crossed out, no number
+        if (g_slotIncompatible[i])
+        {
+            const float m = squareSize * 0.22f;
+            const ImU32 col = IM_COL32(200, 20, 20, a(255));
+            drawList->AddLine(ImVec2(p0.x + m, p0.y + m), ImVec2(p1.x - m, p1.y - m), col, border * 1.5f);
+            drawList->AddLine(ImVec2(p1.x - m, p0.y + m), ImVec2(p0.x + m, p1.y - m), col, border * 1.5f);
+            continue;
+        }
 
         if (!g_slotsNumbers) continue;
         const std::string label = std::to_string(i + 1);
@@ -1446,6 +1471,13 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
             g_lastRomName = romName;
             g_lastArchiveEntry = archiveEntry;
             emustatus = 1;
+
+            // window title: the file name of the ROM (of the archive entry, for a ROM inside an archive)
+            if (g_hWnd)
+            {
+                const std::wstring fileName = std::filesystem::path(archiveEntry.empty() ? romName : archiveEntry).filename().wstring();
+                ::SetWindowTextW(g_hWnd, (L"surFami - " + fileName).c_str());
+            }
             g_paused = false;
             showStateSlots(-1);
 
@@ -1694,8 +1726,8 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
                 ImGui::EndMenu();
             }
             ImGui::Separator();
-            if (ImGui::MenuItem("Start 65816 test")) runCpuTests(theDebugger5a22);
-            if (ImGui::MenuItem("Start SPC700 test")) runSpcTests(theDebuggerSPC);
+            if (ImGui::MenuItem("Start 65816 test", nullptr, false, false)) runCpuTests(theDebugger5a22);
+            if (ImGui::MenuItem("Start SPC700 test", nullptr, false, false)) runSpcTests(theDebuggerSPC);
             ImGui::Separator();
             if (ImGui::MenuItem("Save Image")) saveScreenshot(thePPU);
             ImGui::Separator();

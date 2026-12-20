@@ -274,6 +274,15 @@ public:
 
 	bool step(int numCycles,mmu& theMMU,cpu5a22& theCPU);
 	bool isVBlankActive() { return scanline >= vblankStartScanline; }
+	// the vblank starts within "masterClocks" from now (the PPU is advanced after every CPU instruction:
+	// the accesses of the current one can already be past the start)
+	bool vblankStartsWithin(int masterClocks)
+	{
+		if ((int)(internalCyclesCounter * 6) + masterClocks < (int)(cyclesPerScanline * 6)) return false;
+		const unsigned int next = scanline + 1;
+		const unsigned int start = (next == 225) ? ((setini & 0x04) ? 240u : 225u) : vblankStartScanline;
+		return next == start;
+	}
 	int getInternalCyclesCounter() { return internalCyclesCounter; }
 
 	std::vector<std::string> getM7Matrix();
