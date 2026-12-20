@@ -75,6 +75,8 @@ static unsigned long long g_emuFrames = 0;        // video frames emulated since
 
 // save states: requests from the menu/keys are served between emulated frames
 static const int        g_numStateSlots = 4;
+static bool             g_resetRequested = false;   // File > Reset: power on again the loaded ROM
+static std::string      g_lastRomName, g_lastArchiveEntry; // what was loaded last (for Reset)
 static std::string      g_romBaseName;              // rom file name without path and extension, names the state files
 static int              g_saveStateSlot = -1;
 static int              g_loadStateSlot = -1;
@@ -1190,27 +1192,68 @@ void runSpcTests(debuggerSPC700& theDebuggerSPC)
 void renderTvNoise(unsigned char* framebuffer, int width, int height)
 {
     static unsigned int seed = 0x9e3779b9;
+    static auto lastUpdate = std::chrono::steady_clock::time_point();
+    static int lastWidth = 0, lastHeight = 0;
+    static float bandPhase = 0.0f;
+
+    // the static changes slowly (about 10 times a second); between two updates the previous noise stays in the framebuffer
+    const auto now = std::chrono::steady_clock::now();
+    if ((width == lastWidth) && (height == lastHeight) && (now - lastUpdate < std::chrono::milliseconds(50))) return;
+    lastUpdate = now;
+    lastWidth = width;
+    lastHeight = height;
+
+    // the hum bar (a wide darker band) rolls slowly up the screen
+    bandPhase += 0.012f;
+    if (bandPhase > 1.0f) bandPhase -= 1.0f;
+
+    const float halfW = width * 0.5f;
+    const float halfH = height * 0.5f;
+    auto next = [&]() { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed; };
 
     for (int y = 0;y < height;y += 2)
     {
-        // xorshift32
-        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
         // each line slightly brighter or darker, like an analog signal
-        const int lineBias = (int)(seed % 48) - 24;
+        const int lineBias = (int)(next() % 36) - 18;
+        const float ny = (y - halfH) / halfH;
 
+        // hum bar
+        const float band = 0.5f + 0.5f * sinf(6.2831853f * ((float)y / height * 1.3f + bandPhase));
+        const float bandGain = 1.0f - 0.22f * band;
+
+        // now and then a line is smeared horizontally: a streak of grain stretched along the line
+        const bool streak = (next() % 90) == 0;
+        const int streakStart = streak ? (int)(next() % (unsigned)(width / 2)) : 0;
+        const int streakEnd = streak ? streakStart + (int)(next() % (unsigned)(width / 2)) : 0;
+
+        float prev = 128.0f;
         for (int x = 0;x < width;x += 2)
         {
-            seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
-            int v = (int)(seed >> 24) + lineBias;
-            if (v < 0) v = 0;
-            if (v > 255) v = 255;
+            float v = (float)(int)(next() >> 24);
+            // analog grain is a bit smeared along the line
+            const bool inStreak = streak && (x >= streakStart) && (x < streakEnd);
+            v = prev + (v - prev) * (inStreak ? 0.12f : 0.7f);
+            prev = v;
+            v += (float)lineBias + (inStreak ? 60.0f : 0.0f);
+
+            // light vignette: slightly darker towards the corners
+            const float nx = (x - halfW) / halfW;
+            float vignette = 1.0f - 0.22f * (nx * nx + ny * ny);
+            if (vignette < 0.5f) vignette = 0.5f;
+            v *= vignette * bandGain;
+
+            int iv = (int)v;
+            if (iv < 0) iv = 0;
+            if (iv > 255) iv = 255;
 
             for (int dy = 0;dy < 2;dy++)
             {
+                // the second pixel row of each pair is a bit darker: scanlines
+                const int rowV = dy ? (iv * 85) / 100 : iv;
                 unsigned char* p = &framebuffer[(((y + dy) * width) + x) * 4];
                 for (int dx = 0;dx < 2;dx++)
                 {
-                    p[0] = (unsigned char)v; p[1] = (unsigned char)v; p[2] = (unsigned char)v; p[3] = 0xff;
+                    p[0] = (unsigned char)rowV; p[1] = (unsigned char)rowV; p[2] = (unsigned char)rowV; p[3] = 0xff;
                     p += 4;
                 }
             }
@@ -1274,10 +1317,28 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
 
     fileDialog.Display();
 
+    bool loadRequested = false;
+    std::string romName, archiveEntry;
     if (fileDialog.HasSelected())
     {
-        std::string romName = fileDialog.GetSelected().string();
-        std::string archiveEntry = fileDialog.GetSelectedArchiveEntry();
+        romName = fileDialog.GetSelected().string();
+        archiveEntry = fileDialog.GetSelectedArchiveEntry();
+        loadRequested = true;
+    }
+    else if (g_resetRequested)
+    {
+        // Reset: the same ROM is loaded again, with the whole machine powered on from scratch
+        g_resetRequested = false;
+        if (!g_lastRomName.empty())
+        {
+            romName = g_lastRomName;
+            archiveEntry = g_lastArchiveEntry;
+            loadRequested = true;
+        }
+    }
+
+    if (loadRequested)
+    {
         glbTheLogger.logMsg("Ok, trying to load rom:" + romName + (archiveEntry.empty() ? "" : " [" + archiveEntry + "]"));
 
         // the previous game's SRAM goes to its .srm file, then the whole machine is powered on again from scratch
@@ -1309,6 +1370,8 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
             ourMMU.setCPU(theCPU);
 
             g_romBaseName = std::filesystem::path(romName).stem().string();
+            g_lastRomName = romName;
+            g_lastArchiveEntry = archiveEntry;
             emustatus = 1;
             g_paused = false;
 
@@ -1535,8 +1598,9 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
         if (ImGui::BeginMenu("File"))
         {
             if (ImGui::MenuItem("Load rom!")) fileDialog.Open();
-            ImGui::Separator();
             const bool romLoaded = !g_romBaseName.empty();
+            if (ImGui::MenuItem("Reset", nullptr, false, romLoaded)) g_resetRequested = true;
+            ImGui::Separator();
             if (ImGui::BeginMenu("Save state", romLoaded))
             {
                 for (int slot = 1;slot <= g_numStateSlots;slot++)
@@ -1706,7 +1770,7 @@ void handleStateRequests(cpu5a22& theCPU, mmu& theMMU, ppu& thePPU, apu& theAPU,
 }
 
 //
-//
+// main!
 //
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, int nCmdShow)

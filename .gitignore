@@ -372,3 +372,5 @@ FodyWeavers.xsd
 /tests/results
 /tests/baseline
 /tests/report.html
+tests/romtests.json.bak
+tests/romtests.json.bak

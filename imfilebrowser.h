@@ -786,8 +786,8 @@ inline void ImGui::FileBrowser::Display()
 
     bool shouldExit =
         Button("cancel") || closeFlag_ ||
-        ((flags_ & ImGuiFileBrowserFlags_CloseOnEsc) &&
-        IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        // ESC always closes the dialog (the CloseOnEsc flag is not needed)
+        (IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
         IsKeyPressed(ImGuiKey_Escape));
     if(shouldExit)
     {

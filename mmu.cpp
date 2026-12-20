@@ -639,7 +639,17 @@ void mmu::write8(unsigned int address, unsigned char val)
 			// NMITIMEN - Interrupt Enable and Joypad Request (W)
 			//glbTheLogger.logMsg("Writing [" + std::to_string(val) + "] to 0x4200 (NMITIMEN - Interrupt Enable and Joypad Request)");
 			const bool vIrqWasActive = isVOnlyIRQConditionTrue();
+			const bool nmiWasEnabled = (nmiTimen & 0x80) != 0;
 			nmiTimen = val;
+			// enabling the NMI while the NMI flag is set (vblank started, $4210 not read yet) triggers it at once (the games turn the NMI off and on again
+			// around their critical code: if the vblank begins in between, the NMI is taken when it is enabled again).
+			// Without it the vblank routine is skipped for a frame, e.g. Daffy Duck (HDMA not enabled, flickering background)
+			if (!nmiWasEnabled && (val & 0x80) && nmiFlag && pCPU)
+			{
+				// the write happens in the last cycle of the instruction: the NMI is taken after the next one
+				pCPU->triggerNMI();
+				pCPU->delayInterruptsAfterDMA();
+			}
 			vIrqEnabled= val & 0x20;
 			hIrqEnabled= val & 0x10;
 			if (!vIrqEnabled && !hIrqEnabled)

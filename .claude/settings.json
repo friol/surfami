@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./tests/results/**)",
+      "Read(./tests/baseline/**)",
+      "Read(./screenshot.bmp)",
+      "Read(./screenshotHires.bmp)",
+      "Read(./**/*.bmp)"
+    ]
+  }
+}
