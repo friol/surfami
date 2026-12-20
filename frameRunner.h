@@ -43,6 +43,11 @@ private:
 		{
 			// the instruction starts spcCyclesDue cycles before "until"; its port writes happen on its last cycle
 			const double start = (double)until - spcCyclesDue * masterPerSpcCycle;
+			// the accesses of an instruction happen on its last cycles: if that is after "until" it runs at the next sync,
+			// so it sees a port written by the CPU while it was already under way (the SPC700 polls with a read
+			// on its last cycle, e.g. Rendering Ranger R2 that clears its commands right after the SPC answers)
+			const int expected = theAPU.expectedCycles();
+			if ((expected > 0) && ((start + (expected - 1) * masterPerSpcCycle) > (double)until)) break;
 			theAPU.beginInstruction(start);
 			int spcCycles = theAPU.stepOne();
 			if (spcCycles <= 0) spcCycles = 2; // unknown opcode (logged): keep the clocks going
@@ -79,11 +84,26 @@ private:
 		return frameEnded;
 	}
 
-	// one CPU instruction (already executed) of masterClocks, with the DRAM refresh at every new scanline
+	// master clock of an access elapsedInInstruction clocks into the current instruction: the DRAM refresh is applied
+	// after the instruction, but on the hardware it stops the CPU at its position, delaying the accesses that follow it
+	long long accessClock(int elapsedInInstruction, ppu& thePPU)
+	{
+		long long t = cpuClock + elapsedInInstruction;
+		if (thePPU.getCurrentScanline() != lastScanline)
+		{
+			const int pos = thePPU.getInternalCyclesCounter() * 6 + masterClocksToPPU;
+			if ((pos < dramRefreshPosition) && ((pos + elapsedInInstruction) > dramRefreshPosition)) t += dramRefreshMasterClocks;
+		}
+		return t;
+	}
+
+	// one CPU instruction (already executed) of masterClocks, with the DRAM refresh once per scanline, at about
+	// master clock 538 of the line (H~134), as on the hardware
 	bool advanceInstruction(int masterClocks, cpu5a22& theCPU, mmu& theMMU, ppu& thePPU, apu& theAPU, audioSystem& theAudioSys)
 	{
 		bool frameEnded = advanceClocks(masterClocks, theCPU, theMMU, thePPU, theAPU, theAudioSys);
-		if (thePPU.getCurrentScanline() != lastScanline)
+		if ((thePPU.getCurrentScanline() != lastScanline) &&
+			((thePPU.getInternalCyclesCounter() * 6 + masterClocksToPPU) >= dramRefreshPosition))
 		{
 			lastScanline = thePPU.getCurrentScanline();
 			if (advanceClocks(dramRefreshMasterClocks, theCPU, theMMU, thePPU, theAPU, theAudioSys)) frameEnded = true;
@@ -97,6 +117,7 @@ public:
 
 	// the CPU is halted for 40 master clocks on every scanline while the WRAM is refreshed
 	static const int dramRefreshMasterClocks = 40;
+	static const int dramRefreshPosition = 538;
 
 	// safety cap: a frame (~70000 CPU cycles PAL) never takes this many instructions, unless the CPU stops advancing the clock
 	static const int maxInstructionsPerFrame = 200000;
@@ -107,7 +128,7 @@ public:
 	bool runFrame(cpu5a22& theCPU, mmu& theMMU, ppu& thePPU, apu& theAPU, audioSystem& theAudioSys, unsigned long int& totCPUCycles)
 	{
 		// APU port accesses: the APU catches up to that moment of the instruction
-		theMMU.setAPUSync([&](int elapsedInInstruction) { syncAPU(cpuClock + elapsedInInstruction, theAPU, theAudioSys); });
+		theMMU.setAPUSync([&](int elapsedInInstruction) { syncAPU(accessClock(elapsedInInstruction, thePPU), theAPU, theAudioSys); });
 		// coprocessors (DSP-1) run for the time elapsed up to the access
 		theMMU.setMasterClockSource([&]() { return cpuClock + theMMU.getElapsedInInstruction(); });
 
@@ -135,7 +156,7 @@ public:
 	{
 		if (!testSyncInstalled)
 		{
-			theMMU.setAPUSync([&](int elapsedInInstruction) { syncAPU(cpuClock + elapsedInInstruction, theAPU, theAudioSys); });
+			theMMU.setAPUSync([&](int elapsedInInstruction) { syncAPU(accessClock(elapsedInInstruction, thePPU), theAPU, theAudioSys); });
 			theMMU.setMasterClockSource([&]() { return cpuClock + theMMU.getElapsedInInstruction(); });
 			testSyncInstalled = true;
 		}

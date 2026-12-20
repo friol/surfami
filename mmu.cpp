@@ -632,7 +632,7 @@ void mmu::executeHDMA()
 void mmu::write8(unsigned int address, unsigned char val)
 {
 	addAccessTime(address);
-	syncAPUPorts(address);
+	syncAPUPorts(address, false);
 
 	bool dspSR = false;
 	if (dspDecode(address, dspSR))
@@ -1162,7 +1162,7 @@ bool mmu::isOpenBusAddress(unsigned short int adr)
 unsigned char mmu::read8(unsigned int address)
 {
 	addAccessTime(address);
-	syncAPUPorts(address);
+	syncAPUPorts(address, true);
 
 	// every value read goes through the data bus, which keeps it (open bus)
 	const unsigned char val = readBus(address);

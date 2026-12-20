@@ -127,6 +127,7 @@ private:
 
 	void buildTilemapMap(unsigned short int tilemapMap[][64], int bgSize, int baseTileAddr, unsigned int rowtobuild);
 	void calcOffsetPerTileScroll(unsigned short int bg3word, unsigned short int bg3word2, int bgnum, int& xscroll, int& yscroll);
+	int bg3TilemapAddress(int col, int row);
 
 	void setPalarrColor(int idx);
 

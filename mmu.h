@@ -138,12 +138,13 @@ private:
 	// called before the CPU accesses the APU ports, with the master clocks elapsed in the current instruction:
 	// the APU is brought to that moment, so the CPU and the SPC700 see each other's port writes in the right order
 	std::function<void(int)> apuSync;
-	void syncAPUPorts(unsigned int address)
+	// (the 6 clocks of the access are already counted: a write happens at their end, a read 4 clocks before it)
+	void syncAPUPorts(unsigned int address, bool isRead)
 	{
 		if (!apuSync) return;
 		const unsigned char bank = (unsigned char)(address >> 16);
 		const unsigned short int adr = address & 0xffff;
-		if (((bank & 0x40) == 0) && (adr >= 0x2140) && (adr < 0x2180)) apuSync(accessCount * 6 + extraMasterClocks);
+		if (((bank & 0x40) == 0) && (adr >= 0x2140) && (adr < 0x2180)) apuSync(accessCount * 6 + extraMasterClocks - (isRead ? 4 : 0));
 	}
 
 	// DSP-1 coprocessor (necdsp), mapped according to the cartridge:

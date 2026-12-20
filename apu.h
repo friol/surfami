@@ -64,7 +64,8 @@ private:
 	double portVisibleAt[4] = {};
 	unsigned char portsWritten = 0; // ports written by the current instruction
 	double instructionStart = 0.0;  // master clock of the current instruction
-	double cpuTime = 0.0;           // master clock of the current CPU access
+	double cpuTime = 0.0;
+	unsigned char minCycles[256] = {}; // shortest duration seen for each opcode (branches not taken), see expectedCycles           // master clock of the current CPU access
 
 	spc700Timer timer[3];
 
@@ -205,6 +206,8 @@ public:
 	void testMMUWrite8(unsigned int addr, unsigned char val);
 
 	int stepOne();
+	// cycles of the next instruction as seen so far (shortest one executed with that opcode), 0 if not known yet
+	int expectedCycles() { if ((regPC >= 0xf0) && (regPC <= 0xff)) return 0; return minCycles[(this->*read8)(regPC)]; }
 
 	// timing of the port writes (see portVisibleAt), in master clocks: set by frameRunner around stepOne
 	void setCPUTime(double t) { cpuTime = t; }

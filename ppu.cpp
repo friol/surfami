@@ -1115,6 +1115,20 @@ void ppu::buildTilemapMap(unsigned short int tilemapMap[][64], int bgSize, int b
 	}
 }
 
+// VRAM word address of the BG3 tilemap entry at (col, row) in tiles, with the wrapping of its tilemap size
+int ppu::bg3TilemapAddress(int col, int row)
+{
+	const int sc = bgTileMapBaseAddress[2];
+	int adr = (((sc >> 2) << 10) & 0x7fff) + ((row & 31) * 32) + (col & 31);
+	switch (sc & 3)
+	{
+		case 1: if (col & 32) adr += 0x400; break;
+		case 2: if (row & 32) adr += 0x400; break;
+		case 3: if (col & 32) adr += 0x400; if (row & 32) adr += 0x800; break;
+	}
+	return adr & 0x7fff;
+}
+
 void ppu::calcOffsetPerTileScroll(unsigned short int bg3word, unsigned short int bg3word2, int bgnum, int& xscroll, int& yscroll)
 {
 	/*
@@ -1132,16 +1146,10 @@ void ppu::calcOffsetPerTileScroll(unsigned short int bg3word, unsigned short int
 
 	if (screenMode == 2)
 	{
-		if ((bg3word & 0x4000) && (bgnum == 1))
-		{
-			xscroll = (xscroll & 0x07) | (bg3word & 0x3f8);
-			yscroll = bg3word2 & 0x3ff;
-		}
-		else if ((bg3word & 0x2000) && (bgnum == 0))
-		{
-			xscroll = (xscroll & 0x07) | (bg3word & 0x3f8);
-			yscroll = bg3word2 & 0x3ff;
-		}
+		// the horizontal word (bg3word) and the vertical one (bg3word2) are enabled each by its own bits
+		const unsigned short int enableBit = (unsigned short int)(0x2000 << bgnum);
+		if (bg3word & enableBit) xscroll = (xscroll & 0x07) | (bg3word & 0x3f8);
+		if (bg3word2 & enableBit) yscroll = bg3word2 & 0x3ff;
 	}
 	else if (screenMode == 4)
 	{
@@ -1211,6 +1219,9 @@ void ppu::renderBGScanline(int bgnum, int bpp, int scanlinenum)
 	int bgSize = bgTileMapBaseAddress[bgnum] & 0x3;
 	int xscroll = bgScrollX[bgnum] & 0x3ff;
 	int yscroll = bgScrollY[bgnum] & 0x3ff;
+	// offset-per-tile replaces these for single columns: every column starts again from the registers
+	const int registerXscroll = xscroll;
+	const int registerYscroll = yscroll;
 
 	/* 8x8 or 16x16 tiles for modes 0-4 */
 	int bgTileSize = (bgMode & (0x10 << bgnum));
@@ -1256,22 +1267,16 @@ void ppu::renderBGScanline(int bgnum, int bpp, int scanlinenum)
 
 			if ((screenMode == 2) || (screenMode == 4))
 			{
-				int bg3baseTileAddr = ((bgTileMapBaseAddress[2] >> 2) << 10) & 0x7fff;
+				// the offsets come from the BG3 tilemap, at the row and column given by the BG3 scroll registers
+				// (mode 2: horizontal offsets on that row, vertical ones on the next)
+				const int bg3col = x - 1 + ((bgScrollX[2] & 0x3ff) >> 3);
+				const int bg3row = (bgScrollY[2] & 0x3ff) >> 3;
 
-				int bg3xscroll = bgScrollX[2] & 0x3ff;
-				int bg3realx = x - 1 + (bg3xscroll / 8);
+				unsigned short int bg3word = vram[bg3TilemapAddress(bg3col, bg3row)], bg3word2 = 0;
+				if ((bgMode & 0x07) == 2) bg3word2 = vram[bg3TilemapAddress(bg3col, bg3row + 1)];
 
-				unsigned short int bg3word = 0, bg3word2 = 0;
-				if ((bgMode & 0x07) == 2)
-				{
-					bg3word = vram[bg3baseTileAddr + (bg3realx & 0x3f)];
-					bg3word2 = vram[bg3baseTileAddr + (bg3realx & 0x3f) + 32];
-				}
-				else if ((bgMode & 0x07) == 4)
-				{
-					bg3word = vram[bg3baseTileAddr + (bg3realx & 0x3f)];
-				}
-
+				xscroll = registerXscroll;
+				yscroll = registerYscroll;
 				calcOffsetPerTileScroll(bg3word, bg3word2, bgnum, xscroll, yscroll);
 				realy = y + (yscroll / tileDim);
 				if (((yscroll % tileDim) + (scanlinenum % tileDim)) > (tileDim - 1))

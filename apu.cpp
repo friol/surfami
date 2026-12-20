@@ -3730,6 +3730,7 @@ int apu::stepOne()
 		}
 	}
 
+	if ((cycles > 0) && ((minCycles[nextOpcode] == 0) || (cycles < minCycles[nextOpcode]))) minCycles[nextOpcode] = (unsigned char)cycles;
 	return cycles;
 }
 
