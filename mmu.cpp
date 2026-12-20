@@ -51,6 +51,9 @@ void mmu::powerOn()
 	memset(wram281x, 0, sizeof(wram281x));
 	m_read_ophct = false;
 	m_read_opvct = false;
+	wrio = 0xff;
+	latchedH = 0;
+	latchedV = 0;
 	cpuOpenBus = 0;
 	fastRom = false;
 	extraMasterClocks = 0;
@@ -90,6 +93,9 @@ void mmu::serialize(stateSerializer& s)
 	s.io(wram281x);
 	s.io(m_read_ophct);
 	s.io(m_read_opvct);
+	s.io(wrio);
+	s.io(latchedH);
+	s.io(latchedV);
 	s.io(cpuOpenBus);
 	s.io(fastRom);
 
@@ -100,6 +106,19 @@ void mmu::serialize(stateSerializer& s)
 		gsu->serialize(s);
 		if (pCPU) pCPU->setCartridgeIRQ(gsu->irqLine());
 	}
+}
+
+// copies the H/V counters, at the time of the current access, to OPHCT/OPVCT.
+// The PPU is advanced after every instruction: the accesses of the current one so far are added to its position
+void mmu::latchCounters()
+{
+	const int lineClocks = 1364;
+	int clocks = pPPU->getInternalCyclesCounter() * 6 + accessCount * 6 + extraMasterClocks;
+	int v = pPPU->getCurrentScanline();
+	if (clocks >= lineClocks) { clocks -= lineClocks; v++; }
+	latchedH = (unsigned short int)(clocks / 4);	// a dot is 4 master clocks
+	latchedV = (unsigned short int)v;
+	pPPU->m_stat78 |= 0x40;
 }
 
 // master clocks of a CPU access beyond the 6 of a fast cycle:
@@ -634,6 +653,14 @@ void mmu::write8(unsigned int address, unsigned char val)
 			pPPU->writeMosaic(val);
 			return;
 		}
+		else if (adr == 0x4201)
+		{
+			// WRIO - programmable I/O port: bit 7 going from 1 to 0 latches the H/V counters
+			if ((wrio & 0x80) && !(val & 0x80)) latchCounters();
+			wrio = val;
+			snesRAM[adr] = val;
+			return;
+		}
 		else if (adr == 0x4200)
 		{
 			// NMITIMEN - Interrupt Enable and Joypad Request (W)
@@ -1152,17 +1179,13 @@ unsigned char mmu::readBus(unsigned int address)
 		else if (adr == 0x2137)
 		{
 			// 2137h - SLHV - Latch H/V-Counter by Software (R)
-			// TODO 
-			pPPU->m_stat78 |= 0x40;
-			//return (unsigned char)(rand() % 256);
+			if (wrio & 0x80) latchCounters();
 			return pPPU->openBus;
 		}
 		else if (adr == 0x213c)
 		{
-			/* Horizontal counter data by ext/soft latch */
-			//return (unsigned char)(rand()%256);
-			// internalCyclesCounter counts units of 6 master clocks, a dot is 4 master clocks
-			int hPos = (pPPU->internalCyclesCounter * 6) / 4;
+			// 213Ch - OPHCT - Horizontal Counter Latch (R): low byte, then bit 8 (PPU2 open bus in bits 1-7)
+			const int hPos = latchedH;
 			if (m_read_ophct)
 			{
 				pPPU->m_ppu2_open_bus &= 0xfe;
@@ -1177,10 +1200,8 @@ unsigned char mmu::readBus(unsigned int address)
 		}
 		else if (adr == 0x213d)
 		{
-			// 213Dh - OPVCT - Vertical Counter Latch (R)
-			// TODO
-			//return (unsigned char)pPPU->getCurrentScanline();
-			int curScanline= pPPU->getCurrentScanline();
+			// 213Dh - OPVCT - Vertical Counter Latch (R): low byte, then bit 8 (PPU2 open bus in bits 1-7)
+			const int curScanline = latchedV;
 			if (m_read_opvct)
 			{
 				pPPU->m_ppu2_open_bus &= 0xfe;
@@ -1207,11 +1228,13 @@ unsigned char mmu::readBus(unsigned int address)
 			unsigned char retval = 0x03;
 			if (standard == 1) retval |= 0x10;
 
-			pPPU->m_stat78 = (pPPU->m_stat78 & ~0x2f) | (pPPU->m_ppu2_open_bus & 0x20) | retval;
+			// 213Fh - STAT78: bit 7 interlace field, bit 6 counters latched (cleared by this read when WRIO bit 7 is 1),
+			// bit 5 PPU2 open bus, bit 4 PAL, bits 0-3 version
+			pPPU->m_stat78 = (pPPU->m_stat78 & ~0x3f) | (pPPU->m_ppu2_open_bus & 0x20) | retval;
 			pPPU->m_ppu2_open_bus = pPPU->m_stat78;
+			if (wrio & 0x80) pPPU->m_stat78 &= ~0x40;
 
 			return pPPU->m_ppu2_open_bus;
-			//return retval;
 		}
 		else if ((adr == 0x2140) || (adr == 0x2141) || (adr == 0x2142) || (adr == 0x2143))
 		{

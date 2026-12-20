@@ -92,7 +92,7 @@ void ppu::powerOn()
 	wobjlog = 0;
 
 	scanline = 0;
-	vblankStartScanline = 224;
+	vblankStartScanline = 225;
 	visibleLines = 224;
 	internalCyclesCounter = 0;
 	hdmaStartedForThisLine = false;
@@ -1329,8 +1329,10 @@ void ppu::renderBGScanline(int bgnum, int bpp, int scanlinenum)
 
 
 
-void ppu::renderSpritesScanline(int scanlinenum)
+void ppu::renderSpritesScanline(int scanlinenum, bool evalOnly)
 {
+	spritesEvaluated = true;
+
 	int spriteDimensions[8][2][2] = {
 		{{8,8},{16,16}},
 		{{8,8},{32,32}},
@@ -1404,6 +1406,7 @@ void ppu::renderSpritesScanline(int scanlinenum)
 				return;
 			}
 			slivers++;
+			if (evalOnly) continue;
 
 			const int dataCol = xFlip ? (spr.w / 8 - 1 - col) : col;
 			// the column adds to the low 4 bits of the tile number, the row to the high ones, each wrapping on its own
@@ -1938,6 +1941,7 @@ void ppu::renderScanline(int scanlinenum)
 		// TODO
 	}
 
+	spritesEvaluated = false;
 	resetAppoBuffers();
 
 
@@ -2062,6 +2066,10 @@ void ppu::renderScanline(int scanlinenum)
 		upskaleToHires(scanlinenum);
 	}
 
+	// the PPU evaluates the sprites of every line out of forced blank, also when OBJ is on neither screen:
+	// range/time over (STAT77) is set anyway
+	if ((!spritesEvaluated) && ((iniDisp & 0x80) == 0)) renderSpritesScanline(scanlinenum, true);
+
 	// final pass, master brightness!
 	int brightness = iniDisp & 0x0f;
 	if ((iniDisp & 0x80) == 0x80) brightness = 0;
@@ -2111,28 +2119,30 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 	if ((internalCyclesCounter >= hdmaStartingPos)&&(hdmaStartedForThisLine==false))
 	{
 		hdmaStartedForThisLine = true;
-		// HDMA transfers happen only on visible scanlines, never during vblank
+		// HDMA transfers happen on the lines 0-224 (0-239 with overscan), never during vblank
 		if (scanline < vblankStartScanline) theMMU.executeHDMA();
 	}
 
 	if (internalCyclesCounter >= cyclesPerScanline)
 	{
-		if (scanline < vblankStartScanline) renderScanline(scanline);
+		// the lines 1-224 (1-239 with overscan) are shown as the rows 0-223 (0-238) of the picture. The PPU draws a line
+		// from about H=22: the CPU writes of the line before end up in it, so the row N is rendered at the end of the line N
+		if (scanline < vblankStartScanline - 1) renderScanline(scanline);
 		scanline += 1;
 		hdmaStartedForThisLine = false;
 		internalCyclesCounter %= cyclesPerScanline;
 
-		// overscan (SETINI bit 2) is checked at the end of the 224th line: the vblank starts at line 225 or 240
-		if (scanline == 224)
+		// overscan (SETINI bit 2) is checked at the end of line 224: the vblank starts at line 225 or 240
+		if (scanline == 225)
 		{
-			vblankStartScanline = (setini & 0x04) ? 239 : 224;
+			vblankStartScanline = (setini & 0x04) ? 240 : 225;
 		}
 
 		// NMI
 		if (scanline == vblankStartScanline)
 		{
 			// all the visible scanlines are rendered: this is the frame to show
-			visibleLines = vblankStartScanline;
+			visibleLines = vblankStartScanline - 1;
 			memcpy(displayFramebufferHires, screenFramebufferHires, ppuResolutionX * 2 * ppuResolutionY * 2 * 4);
 
 			theMMU.setNMIFlag();
@@ -2155,6 +2165,7 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 			theMMU.clearNMIFlag();
 			theMMU.resetHDMA(false);
 			frameEnded = true;
+			m_stat78 ^= 0x80;	// STAT78 bit 7: interlace field, toggles every frame
 		}
 
 		// timer IRQ for the part of the new scanline already elapsed

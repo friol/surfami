@@ -109,6 +109,13 @@ private:
 	bool m_read_ophct = false;
 	bool m_read_opvct = false;
 
+	// H/V counter latch: WRIO (4201h) bit 7 going from 1 to 0, or a read of SLHV (2137h) while WRIO bit 7 is 1,
+	// copies the counters to OPHCT/OPVCT (213Ch/213Dh) and sets STAT78 (213Fh) bit 6
+	unsigned char wrio = 0xff;
+	unsigned short int latchedH = 0;
+	unsigned short int latchedV = 0;
+	void latchCounters();
+
 	// CPU timing: a CPU cycle is 6 master clocks, accesses to slow memory take 8 or 12 (see addAccessTime).
 	// extraMasterClocks collects the clocks beyond 6 of the current instruction, and those of its DMA transfers
 	bool fastRom = false; // MEMSEL (420Dh) bit 0: ROM at banks 80h-FFh accessed in 6 master clocks instead of 8

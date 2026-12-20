@@ -180,10 +180,25 @@ unsigned int cpu5a22::getPC()
 	return ((regPB << 16) | regPC);
 }
 
+// in emulation mode the stack stays in page 1
 void cpu5a22::pushToStack8(unsigned char val)
 {
-	regSP = regSP - 1;
-	pMMU->write8((regSP + 1)&0xffff, val);
+	pMMU->write8(regSP, val);
+	regSP = regP.getEmulation() ? (0x100 | ((regSP - 1) & 0xff)) : (unsigned short int)(regSP - 1);
+}
+
+// the instructions added by the 65816 (PEA, PEI, PER, PHD, PLD, PLB, JSL, RTL, JSR (a,x)) use the full 16 bit S also
+// in emulation mode, and put it back in page 1 at the end
+void cpu5a22::pushToStackNoWrap8(unsigned char val)
+{
+	pMMU->write8(regSP, val);
+	regSP = (unsigned short int)(regSP - 1);
+}
+
+unsigned char cpu5a22::pullFromStackNoWrap()
+{
+	regSP = (unsigned short int)(regSP + 1);
+	return pMMU->read8(regSP);
 }
 
 void cpu5a22::pushToStack16(unsigned short int val)
@@ -195,9 +210,8 @@ void cpu5a22::pushToStack16(unsigned short int val)
 
 unsigned char cpu5a22::pullFromStack()
 {
-	unsigned char val = pMMU->read8((regSP+1)&0xffff);
-	regSP = regSP + 1;
-	return val;
+	regSP = regP.getEmulation() ? (0x100 | ((regSP + 1) & 0xff)) : (unsigned short int)(regSP + 1);
+	return pMMU->read8(regSP);
 }
 
 unsigned int cpu5a22::getImmediateAddress8()
@@ -318,26 +332,44 @@ unsigned int cpu5a22::getDirectPageIndirectLongAddress()
 	return dp_adr;
 }
 
+// direct page address of the operand plus offset. In emulation mode with the low byte of D at 0 it wraps within the page
+unsigned short int cpu5a22::directPageWrap(unsigned int offset)
+{
+	if (regP.getEmulation() && ((regD & 0xff) == 0)) return (unsigned short int)((regD & 0xff00) | (offset & 0xff));
+	return (unsigned short int)((regD + offset) & 0xffff);
+}
+
+// the address after a direct page pointer byte: in emulation mode with the low byte of D at 0 it wraps within the page
+unsigned short int cpu5a22::directPageNext(unsigned short int adr)
+{
+	if (regP.getEmulation() && ((regD & 0xff) == 0)) return (unsigned short int)((adr & 0xff00) | ((adr + 1) & 0xff));
+	return (unsigned short int)(adr + 1);
+}
+
 unsigned int cpu5a22::getDirectPageIndirectAddress()
 {
-	//unsigned short int dp_index = pMMU->read8(((regPB << 16) | (regPC + 1))) + regD;
-	//unsigned short int dp_adr = ((pMMU->read8(dp_index + 1) << 8)) | (pMMU->read8(dp_index));
-	unsigned short int dp_index = pMMU->read8(((regPB << 16) | (regPC + 1)));
-	unsigned short int dp_adr = readWord((dp_index + regD) & 0xffff, (dp_index + 1 + regD) & 0xffff);
+	const unsigned char dp_index = pMMU->read8(((regPB << 16) | (regPC + 1)));
+	const unsigned short int lo = directPageWrap(dp_index);
+	unsigned short int dp_adr = readWord(lo, directPageNext(lo));
 	return (regDBR << 16) | dp_adr;
 }
 
 unsigned int cpu5a22::getDirectPageIndirectX() 
 {
-	unsigned short int dp_index = pMMU->read8(((regPB << 16) | (regPC + 1))) + regD + (regX_lo | (regX_hi << 8));
-	unsigned short int dp_adr = readWord(dp_index, (unsigned short int)(dp_index + 1));
+	// emulation mode: the pointer is at D+dp+X (within the page when the low byte of D is 0), and its high byte is
+	// read from the next address wrapping within the page, also when the low byte of D isn't 0
+	const unsigned char dp = pMMU->read8(((regPB << 16) | (regPC + 1)));
+	const unsigned short int lo = directPageWrap(dp + (regX_lo | (regX_hi << 8)));
+	const unsigned short int hi = regP.getEmulation() ? (unsigned short int)((lo & 0xff00) | ((lo + 1) & 0xff)) : (unsigned short int)(lo + 1);
+	unsigned short int dp_adr = readWord(lo, hi);
 	return (regDBR << 16) | dp_adr;
 }
 
 unsigned int cpu5a22::getDirectPageIndirectIndexedYAddress()
 {
 	unsigned char dp_index = pMMU->read8(((regPB << 16) | ((regPC + 1)&0xffff)));
-	unsigned short int dp_adr = readWord((dp_index + regD) & 0xffff, (dp_index + regD + 1) & 0xffff);
+	const unsigned short int lo = directPageWrap(dp_index);
+	unsigned short int dp_adr = readWord(lo, directPageNext(lo));
 	pageBound = ((dp_adr & 0xff00) != ((dp_adr + (regY_lo | (regY_hi << 8))) & 0xff00)) | (!regP.getIndexSize());
 	return ((regDBR << 16) + dp_adr + (regY_lo | (regY_hi << 8)))&0xffffff;
 }
@@ -375,12 +407,12 @@ unsigned int cpu5a22::getDirectPageIndirectLongIndexedYAddress()
 
 unsigned int cpu5a22::getDirectPageIndexedXAddress()
 {
-	return (pMMU->read8((regPB << 16) | ((regPC+1)&0xffff)) + (regD + (regX_lo|(regX_hi<<8)))&0xffff);
+	return directPageWrap(pMMU->read8((regPB << 16) | ((regPC + 1) & 0xffff)) + (regX_lo | (regX_hi << 8)));
 }
 
 unsigned int cpu5a22::getDirectPageIndexedYAddress()
 {
-	return (pMMU->read8((regPB << 16) | ((regPC + 1) & 0xffff)) + (regD + (regY_lo | (regY_hi << 8))) & 0xffff);
+	return directPageWrap(pMMU->read8((regPB << 16) | ((regPC + 1) & 0xffff)) + (regY_lo | (regY_hi << 8)));
 }
 
 unsigned int cpu5a22::getStackRelative()
@@ -670,13 +702,7 @@ int cpu5a22::stepOne()
 		{
 			// PHK - Push Program Bank Register
 
-			unsigned char pbReg = 0;
-			if (!regP.getEmulation()) 
-			{
-				pbReg = regPB;
-			}
-
-			pushToStack8(pbReg);
+			pushToStack8(regPB);
 
 			regPC += 1;
 			cycles += 3;
@@ -686,12 +712,14 @@ int cpu5a22::stepOne()
 		{
 			// PLB - Pull data bank register
 
-			regDBR = pullFromStack();
+			regDBR = pullFromStackNoWrap();
 			regP.setNegative((regDBR & 0x80) == 0x80);
 			regP.setZero(regDBR == 0x00);
 
 			regPC += 1;
 			cycles += 4;
+			// a 65816 instruction: in emulation mode the stack goes out of page 1 during it, S is put back in page 1 at the end
+			if (regP.getEmulation()) regSP = 0x100 | (regSP & 0xff);
 			break;
 		}
 		case 0xc2:
@@ -703,7 +731,8 @@ int cpu5a22::stepOne()
 			bool V = ((int)regP.getOverflow() & ~((nextByte >> 6) & 1)) > 0;
 			bool M = ((int)regP.getAccuMemSize() & ~((nextByte >> 5) & 1)) > 0;
 			bool X = ((int)regP.getIndexSize() & ~((nextByte >> 4) & 1)) > 0;
-			bool B = ((int)regP.getBreak() & ~((nextByte >> 4) & 1)) > 0;
+			// emulation mode: bit 4 (B) of P always reads 1, REP can't clear it
+			bool B = regP.getBreak();
 			bool D = ((int)regP.getDecimal() & ~((nextByte >> 3) & 1)) > 0;
 			bool I = ((int)regP.getIRQDisable() & ~((nextByte >> 2) & 1)) > 0;
 			bool Z = ((int)regP.getZero() & ~((nextByte >> 1) & 1)) > 0;
@@ -2115,20 +2144,23 @@ int cpu5a22::stepOne()
 			// JSL absolute long
 			unsigned int addr = getLongAddress();
 		
-			pushToStack8(regPB);
-			pushToStack8((unsigned char)((regPC+3) >> 8));
-			pushToStack8((unsigned char)((regPC+3) & 0xff));
+			pushToStackNoWrap8(regPB);
+			pushToStackNoWrap8((unsigned char)((regPC+3) >> 8));
+			pushToStackNoWrap8((unsigned char)((regPC+3) & 0xff));
 
 			regPC = (unsigned short int)addr;
 			regPB = (addr >> 16) & 0xff;
 
 			cycles = 8;
+			// a 65816 instruction: in emulation mode the stack goes out of page 1 during it, S is put back in page 1 at the end
+			if (regP.getEmulation()) regSP = 0x100 | (regSP & 0xff);
 			break;
 		}
 		case 0x1b:
 		{
 			// TCS Transfer 16-bit Accumulator to Stack Pointer
-			regSP = regA_lo | (regA_hi << 8);
+			// in emulation mode the stack stays in page 1
+			regSP = regP.getEmulation() ? (0x100 | regA_lo) : (regA_lo | (regA_hi << 8));
 			regPC += 1;
 			cycles = 2;
 			break;
@@ -2683,13 +2715,15 @@ int cpu5a22::stepOne()
 		case 0x6b:
 		{
 			// RTL
-			unsigned char lo = pullFromStack();
-			unsigned char hi = pullFromStack();
-			regPB=pullFromStack();
+			unsigned char lo = pullFromStackNoWrap();
+			unsigned char hi = pullFromStackNoWrap();
+			regPB=pullFromStackNoWrap();
 
 			regPC = (regPB << 16) | (hi << 8) | lo;
 			regPC+=1;
 			cycles = 6;
+			// a 65816 instruction: in emulation mode the stack goes out of page 1 during it, S is put back in page 1 at the end
+			if (regP.getEmulation()) regSP = 0x100 | (regSP & 0xff);
 			break;
 		}
 		case 0xbf:
@@ -2750,10 +2784,12 @@ int cpu5a22::stepOne()
 		case 0x0b:
 		{
 			// PHD - the famous phd
-			pushToStack8((unsigned char)(regD >> 8));
-			pushToStack8((unsigned char)(regD & 0xff));
+			pushToStackNoWrap8((unsigned char)(regD >> 8));
+			pushToStackNoWrap8((unsigned char)(regD & 0xff));
 			regPC += 1;
 			cycles=4;
+			// a 65816 instruction: in emulation mode the stack goes out of page 1 during it, S is put back in page 1 at the end
+			if (regP.getEmulation()) regSP = 0x100 | (regSP & 0xff);
 			break;
 		}
 		case 0x5a:
@@ -2778,8 +2814,8 @@ int cpu5a22::stepOne()
 		case 0x2b:
 		{
 			// PLD
-			unsigned char lo = pullFromStack();
-			unsigned char hi = pullFromStack();
+			unsigned char lo = pullFromStackNoWrap();
+			unsigned char hi = pullFromStackNoWrap();
 			regD = (hi << 8) | lo;
 			
 			regP.setNegative((regD & 0x8000) == 0x8000);
@@ -2787,6 +2823,8 @@ int cpu5a22::stepOne()
 			
 			regPC += 1;
 			cycles = 5;
+			// a 65816 instruction: in emulation mode the stack goes out of page 1 during it, S is put back in page 1 at the end
+			if (regP.getEmulation()) regSP = 0x100 | (regSP & 0xff);
 			break;
 		}
 		case 0x64:
@@ -3390,10 +3428,12 @@ int cpu5a22::stepOne()
 		{
 			// PEA addr
 			unsigned int addr = getAbsoluteAddress16();
-			pushToStack8((unsigned char)(addr >> 8));
-			pushToStack8((unsigned char)(addr & 0xff));
+			pushToStackNoWrap8((unsigned char)(addr >> 8));
+			pushToStackNoWrap8((unsigned char)(addr & 0xff));
 			regPC += 3;
 			cycles = 5;
+			// a 65816 instruction: in emulation mode the stack goes out of page 1 during it, S is put back in page 1 at the end
+			if (regP.getEmulation()) regSP = 0x100 | (regSP & 0xff);
 			break;
 		}
 		case 0xa3:
@@ -3693,11 +3733,13 @@ int cpu5a22::stepOne()
 			unsigned short int adr = (hi << 8) | lo;
 			unsigned short int res = regPC + 3 + adr;
 
-			pushToStack8((unsigned char)(res >> 8));
-			pushToStack8((unsigned char)(res & 0xff));
+			pushToStackNoWrap8((unsigned char)(res >> 8));
+			pushToStackNoWrap8((unsigned char)(res & 0xff));
 
 			regPC += 3;
 			cycles = 6;
+			// a 65816 instruction: in emulation mode the stack goes out of page 1 during it, S is put back in page 1 at the end
+			if (regP.getEmulation()) regSP = 0x100 | (regSP & 0xff);
 			break;
 		}
 		case 0x17:
@@ -4056,11 +4098,13 @@ int cpu5a22::stepOne()
 			// JSR (addr,X)
 			unsigned int addr = getAbsoluteIndexedIndirectX();
 
-			pushToStack8((unsigned char)((regPC + 2) >> 8));
-			pushToStack8((unsigned char)((regPC + 2) & 0xff));
+			pushToStackNoWrap8((unsigned char)((regPC + 2) >> 8));
+			pushToStackNoWrap8((unsigned char)((regPC + 2) & 0xff));
 
 			regPC = addr&0xffff;
 			cycles = 8;
+			// a 65816 instruction: in emulation mode the stack goes out of page 1 during it, S is put back in page 1 at the end
+			if (regP.getEmulation()) regSP = 0x100 | (regSP & 0xff);
 			break;
 		}
 		case 0x75:
@@ -5477,13 +5521,15 @@ int cpu5a22::stepOne()
 			unsigned char lo = pMMU->read8(addr);
 			unsigned char hi = pMMU->read8(addr + 1);
 
-			pushToStack8((unsigned char)hi);
-			pushToStack8((unsigned char)lo);
+			pushToStackNoWrap8((unsigned char)hi);
+			pushToStackNoWrap8((unsigned char)lo);
 
 			if (regD&0xff) cycAdder = 1;
 
 			regPC += 2;
 			cycles = 6 + cycAdder;
+			// a 65816 instruction: in emulation mode the stack goes out of page 1 during it, S is put back in page 1 at the end
+			if (regP.getEmulation()) regSP = 0x100 | (regSP & 0xff);
 			break;
 		}
 		case 0x83:
@@ -5651,8 +5697,9 @@ int cpu5a22::stepOne()
 		}
 		case 0x00:
 		{
-			// BRK
-			pushToStack8(regPB);
+			// BRK: in emulation mode PB isn't pushed, P is pushed with B set and the vector is FFFE (shared with IRQ)
+			const bool emu = regP.getEmulation();
+			if (!emu) pushToStack8(regPB);
 			regPC += 2;
 			pushToStack8((unsigned char)(regPC >> 8));
 			pushToStack8((unsigned char)(regPC & 0xff));
@@ -5661,11 +5708,11 @@ int cpu5a22::stepOne()
 			regPB = 0x00;
 			regP.setIRQDisable(1);
 			regP.setDecimal(0);
-			unsigned char lo = pMMU->read8(0xFFE6);
-			unsigned char hi = pMMU->read8(0xFFE7);
+			unsigned char lo = pMMU->read8(emu ? 0xFFFE : 0xFFE6);
+			unsigned char hi = pMMU->read8(emu ? 0xFFFF : 0xFFE7);
 			regPC = (hi << 8) | lo;
-			cycles=7+(regP.getEmulation()==0);
-			break; // TODO emulation mode not supported
+			cycles = 7 + (emu ? 0 : 1);
+			break;
 		}
 		case 0x11:
 		{
@@ -6080,9 +6127,9 @@ int cpu5a22::stepOne()
 		}
 		case 0x02:
 		{
-			// (call the) COP(s) const
-
-			pushToStack8(regPB);
+			// (call the) COP(s) const: in emulation mode PB isn't pushed and the vector is FFF4
+			const bool emu = regP.getEmulation();
+			if (!emu) pushToStack8(regPB);
 
 			regPC += 2;
 
@@ -6094,13 +6141,13 @@ int cpu5a22::stepOne()
 			//regs.setProgramBankRegister(0x00);
 			regPB = 0;
 			
-			int loCOPVec = pMMU->read8(0xffe4);
-			int hiCOPVec = pMMU->read8(0xffe5);
+			int loCOPVec = pMMU->read8(emu ? 0xfff4 : 0xffe4);
+			int hiCOPVec = pMMU->read8(emu ? 0xfff5 : 0xffe5);
 			regPC = (unsigned short int)(loCOPVec | (hiCOPVec << 8));
 
 			regP.setDecimal(0);
 
-			cycles = 8; // TODO check
+			cycles = emu ? 7 : 8;
 			break;
 		}
 		case 0x57:
@@ -6476,6 +6523,133 @@ int cpu5a22::stepOne()
 			}
 
 			if (regD&0xff) cycAdder += 1;
+
+			regPC += 2;
+			cycles = 6 + cycAdder;
+			break;
+		}
+		case 0x13:
+		{
+			// ORA (sr,S),Y
+			int cycAdder = 0;
+			unsigned int addr = getStackRelativeIndirectIndexedY();
+
+			if (regP.getAccuMemSize())
+			{
+				unsigned char val = pMMU->read8(addr);
+				unsigned char res = regA_lo | val;
+				regA_lo = res;
+				regP.setNegative(res >> 7);
+				regP.setZero(res == 0);
+			}
+			else
+			{
+				unsigned char lo = pMMU->read8(addr);
+				unsigned char hi = pMMU->read8(addr + 1);
+				unsigned short int val = (hi << 8) | lo;
+				unsigned short int res = (regA_lo | (regA_hi << 8)) | val;
+				regA_lo = res & 0xff;
+				regA_hi = res >> 8;
+				regP.setNegative(res >> 15);
+				regP.setZero(res == 0);
+				cycAdder += 1;
+			}
+
+			regPC += 2;
+			cycles = 7 + cycAdder;
+			break;
+		}
+		case 0x33:
+		{
+			// AND (sr,S),Y
+			int cycAdder = 0;
+			unsigned int addr = getStackRelativeIndirectIndexedY();
+
+			if (regP.getAccuMemSize())
+			{
+				unsigned char val = pMMU->read8(addr);
+				unsigned char res = regA_lo & val;
+				regA_lo = res;
+				regP.setNegative(res >> 7);
+				regP.setZero(res == 0);
+			}
+			else
+			{
+				unsigned char lo = pMMU->read8(addr);
+				unsigned char hi = pMMU->read8(addr + 1);
+				unsigned short int val = (hi << 8) | lo;
+				unsigned short int res = (regA_lo | (regA_hi << 8)) & val;
+				regA_lo = res & 0xff;
+				regA_hi = res >> 8;
+				regP.setNegative(res >> 15);
+				regP.setZero(res == 0);
+				cycAdder += 1;
+			}
+
+			regPC += 2;
+			cycles = 7 + cycAdder;
+			break;
+		}
+		case 0x41:
+		{
+			// EOR (dp,X)
+			int cycAdder = 0;
+			unsigned int addr = getDirectPageIndirectX();
+
+			if (regP.getAccuMemSize())
+			{
+				unsigned char val = pMMU->read8(addr);
+				unsigned char res = regA_lo ^ val;
+				regA_lo = res;
+				regP.setNegative(res >> 7);
+				regP.setZero(res == 0);
+			}
+			else
+			{
+				unsigned char lo = pMMU->read8(addr);
+				unsigned char hi = pMMU->read8(addr + 1);
+				unsigned short int val = (hi << 8) | lo;
+				unsigned short int res = (regA_lo | (regA_hi << 8)) ^ val;
+				regA_lo = res & 0xff;
+				regA_hi = res >> 8;
+				regP.setNegative(res >> 15);
+				regP.setZero(res == 0);
+				cycAdder += 1;
+			}
+
+			if (regD & 0xff) cycAdder += 1;
+
+			regPC += 2;
+			cycles = 6 + cycAdder;
+			break;
+		}
+		case 0xc1:
+		{
+			// CMP (dp,X)
+			int cycAdder = 0;
+			unsigned int addr = getDirectPageIndirectX();
+
+			if (regP.getAccuMemSize())
+			{
+				unsigned char m = pMMU->read8(addr);
+				unsigned char val = regA_lo - m;
+				regP.setNegative(val >> 7);
+				regP.setZero(val == 0);
+				regP.setCarry(regA_lo >= m);
+			}
+			else
+			{
+				unsigned char lo = pMMU->read8(addr);
+				unsigned char hi = pMMU->read8(addr + 1);
+				unsigned short int m = (hi << 8) | lo;
+				unsigned short int val = (regA_lo | (regA_hi << 8)) - m;
+				regP.setNegative(val >> 15);
+				regP.setZero(val == 0);
+				regP.setCarry((regA_lo | (regA_hi << 8)) >= m);
+				cycAdder += 1;
+			}
+
+			if (regD & 0xff) cycAdder += 1;
 
 			regPC += 2;
 			cycles = 6 + cycAdder;

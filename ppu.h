@@ -117,7 +117,9 @@ private:
 	unsigned char* displayFramebufferHires; // last complete frame, copied at vblank start: what is shown (no tearing)
 
 	void renderBackdrop();
-	void renderSpritesScanline(int scanlinenum);
+	// evalOnly: only the range/time over evaluation (STAT77 flags), nothing is drawn
+	void renderSpritesScanline(int scanlinenum, bool evalOnly = false);
+	bool spritesEvaluated = false; // renderSpritesScanline ran for the current line
 
 	void calculateMode7Starts(int y);
 	unsigned char getPixelForMode7(int x,int layer,bool priority);
@@ -130,7 +132,7 @@ private:
 
 	unsigned int scanline=0;
 
-	unsigned int vblankStartScanline = 0xe0; // right after the visible scanlines: 224 (0-223), or 239 (0-238) with overscan
+	unsigned int vblankStartScanline = 0xe1; // right after the visible scanlines: 225 (1-224), or 240 (1-239) with overscan
 	unsigned int cyclesPerScanline = 1364/6;
 	unsigned int hdmaStartingPos = (256 * 4)/6;
 	unsigned int totScanlines = 262;

@@ -199,6 +199,8 @@ private:
 	bool waitingForIrq = false;
 
 	void pushToStack8(unsigned char val);
+	void pushToStackNoWrap8(unsigned char val);
+	unsigned char pullFromStackNoWrap();
 	void pushToStack16(unsigned short int val);
 	unsigned char pullFromStack();
 
@@ -218,6 +220,8 @@ private:
 
 	unsigned int getDirectPageAddress();
 	unsigned int getDirectPageIndirectX();
+	unsigned short int directPageWrap(unsigned int offset);
+	unsigned short int directPageNext(unsigned short int adr);
 	unsigned int getDirectPageIndirectLongAddress();
 	unsigned int getDirectPageIndirectLongIndexedXAddress();
 	unsigned int getDirectPageIndirectLongIndexedYAddress();
