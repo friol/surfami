@@ -88,6 +88,63 @@ static bool isStatusMsgVisible()
     return !g_statusMsg.empty() && (std::chrono::steady_clock::now() - g_statusMsgTime < std::chrono::seconds(3));
 }
 
+// state slots shown as squares side by side (filled = a saved state exists, empty = free) on the SNES TV window and in
+// fullscreen: for a few seconds after a game is loaded and after every save/load state (that slot is highlighted)
+static bool             g_slotFull[g_numStateSlots] = {};
+static int              g_slotLast = -1;            // slot used by the last save/load, -1 after loading a game
+static std::chrono::steady_clock::time_point g_slotsTime;
+static bool             g_slotsRequested = false;
+static bool             g_slotsNumbers = true;      // false at game start when no state is saved: empty squares without numbers
+
+static void showStateSlots(int lastSlot)
+{
+    for (int slot = 1;slot <= g_numStateSlots;slot++)
+    {
+        std::error_code ec;
+        g_slotFull[slot - 1] = std::filesystem::exists("states\\" + g_romBaseName + ".ss" + std::to_string(slot), ec);
+    }
+    g_slotLast = lastSlot;
+    g_slotsNumbers = (lastSlot != -1) || (std::find(g_slotFull, g_slotFull + g_numStateSlots, true) != g_slotFull + g_numStateSlots);
+    g_slotsTime = std::chrono::steady_clock::now();
+    g_slotsRequested = true;
+}
+
+static bool areStateSlotsVisible()
+{
+    return g_slotsRequested && !g_romBaseName.empty() && (std::chrono::steady_clock::now() - g_slotsTime < std::chrono::seconds(4));
+}
+
+// draws the slots with their top-left corner at "pos"; returns the size of the row
+static ImVec2 drawStateSlots(ImDrawList* drawList, ImVec2 pos, float squareSize)
+{
+    const float gap = squareSize * 0.3f;
+    const float border = (std::max)(1.0f, squareSize * 0.08f);
+    ImFont* font = ImGui::GetFont();
+    const float fontSize = squareSize * 0.55f;
+
+    // faded out in the last second
+    const float elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - g_slotsTime).count();
+    const float alpha = elapsed < 3.0f ? 1.0f : (std::max)(0.0f, 4.0f - elapsed);
+    const auto a = [alpha](int v) { return (int)(v * alpha); };
+
+    for (int i = 0;i < g_numStateSlots;i++)
+    {
+        const ImVec2 p0(pos.x + i * (squareSize + gap), pos.y);
+        const ImVec2 p1(p0.x + squareSize, p0.y + squareSize);
+        const bool used = (g_slotLast == i + 1);
+
+        drawList->AddRectFilled(p0, p1, g_slotFull[i] ? IM_COL32(60, 200, 90, a(230)) : IM_COL32(0, 0, 0, a(140)), squareSize * 0.12f);
+        drawList->AddRect(p0, p1, used ? IM_COL32(255, 220, 0, a(255)) : IM_COL32(220, 220, 220, a(200)), squareSize * 0.12f, 0, used ? border * 2.0f : border);
+
+        if (!g_slotsNumbers) continue;
+        const std::string label = std::to_string(i + 1);
+        const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, label.c_str());
+        drawList->AddText(font, fontSize, ImVec2(p0.x + (squareSize - textSize.x) * 0.5f, p0.y + (squareSize - textSize.y) * 0.5f),
+            g_slotFull[i] ? IM_COL32(0, 40, 10, a(255)) : IM_COL32(220, 220, 220, a(220)), label.c_str());
+    }
+    return ImVec2(g_numStateSlots * squareSize + (g_numStateSlots - 1) * gap, squareSize);
+}
+
 // debug windows that can be shown/hidden from the Window menu; visibility is saved in imgui.ini ([surFami][Windows] section)
 enum surfamiWindow
 {
@@ -906,6 +963,14 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
         drawList->AddText(font, fontSize, pos, IM_COL32(255, 204, 0, 255), text);
     }
 
+    // state slots, top center
+    if (areStateSlotsVisible())
+    {
+        const float squareSize = (std::max)(ImGui::GetFontSize() * 2.0f, viewport->Size.y / 20.0f);
+        const float rowWidth = g_numStateSlots * squareSize + (g_numStateSlots - 1) * squareSize * 0.3f;
+        drawStateSlots(ImGui::GetWindowDrawList(), ImVec2(viewport->Pos.x + (viewport->Size.x - rowWidth) * 0.5f, viewport->Pos.y + squareSize * 0.5f), squareSize);
+    }
+
     // save state messages, bottom center
     if (isStatusMsgVisible())
     {
@@ -992,9 +1057,17 @@ void displaySNESScreenWindow(GLuint renderTextureHires, int image_width, int ima
 
     const ImVec2 contentSize = ImGui::GetContentRegionAvail();
 
+    const ImVec2 videoTopLeft = ImGui::GetCursorScreenPos();
     unsigned char* parrHires = thePPU.getHiresFramebuffer();
     renderToTexture(renderTextureHires, image_width*2, image_height*2, parrHires,
         ImVec2((std::max)(contentSize.x, 1.0f), (std::max)(contentSize.y, 1.0f)), thePPU.getPPUMaxResolutionY() * 2);
+
+    // state slots, over the bottom left corner of the video
+    if (areStateSlotsVisible())
+    {
+        const float squareSize = (std::max)(14.0f, (std::min)(contentSize.x / 14.0f, 40.0f));
+        drawStateSlots(ImGui::GetWindowDrawList(), ImVec2(videoTopLeft.x + squareSize * 0.5f, videoTopLeft.y + contentSize.y - squareSize * 1.5f), squareSize);
+    }
 
     ImGui::End();
 }
@@ -1374,6 +1447,7 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
             g_lastArchiveEntry = archiveEntry;
             emustatus = 1;
             g_paused = false;
+            showStateSlots(-1);
 
             // games with a coprocessor surFami doesn't emulate (or whose firmware is missing) won't work: say why
             if (!theRomLoader.isCoprocessorSupported())
@@ -1750,7 +1824,7 @@ void handleStateRequests(cpu5a22& theCPU, mmu& theMMU, ppu& thePPU, apu& theAPU,
     {
         std::string fileName = "states\\" + g_romBaseName + ".ss" + std::to_string(g_saveStateSlot);
         std::string errorMsg;
-        if (saveStateToFile(fileName, theCPU, theMMU, thePPU, theAPU, totCPUCycles, errorMsg)) setStatusMsg("State saved to slot " + std::to_string(g_saveStateSlot));
+        if (saveStateToFile(fileName, theCPU, theMMU, thePPU, theAPU, totCPUCycles, errorMsg)) { setStatusMsg("State saved to slot " + std::to_string(g_saveStateSlot)); showStateSlots(g_saveStateSlot); }
         else setStatusMsg("Save state failed: " + errorMsg);
         g_saveStateSlot = -1;
     }
@@ -1763,6 +1837,7 @@ void handleStateRequests(cpu5a22& theCPU, mmu& theMMU, ppu& thePPU, apu& theAPU,
         {
             theAudioSys.flush();
             setStatusMsg("State loaded from slot " + std::to_string(g_loadStateSlot));
+            showStateSlots(g_loadStateSlot);
         }
         else setStatusMsg("Load state failed: " + errorMsg);
         g_loadStateSlot = -1;

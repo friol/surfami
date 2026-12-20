@@ -33,7 +33,10 @@ public:
 	// SNES clocks. The APU (SPC700) runs at 1.024MHz whatever the video standard, apu::step (timers, DSP) every 2 of its cycles.
 	// The main loop emulates one video frame at a time and runs the APU for the same master clocks, so audio and video
 	// keep the hardware ratio
-	static constexpr double spcClock = 1024000.0;
+	// The real clock is not exactly 1.024MHz (ceramic resonator): consoles run ~1.0245-1.0255MHz (the DSP at ~32040Hz, as bsnes assumes).
+	// Streaming code that relies on the exact CPU/SPC700 phase (Earthworm Jim 2 voice samples) only works with a slightly faster
+	// SPC700 than the nominal one; compared with a bsnes recording, 1.0025 reproduces the notes (nominal clock: truncated and distorted).
+	static constexpr double spcClock = 1024000.0 * 1.0025;
 	static inline double masterClock = 21477272.0;  // NTSC; 21281370 PAL
 	static inline float framesPerSecond = 60.0f;    // video frames per second: ~60 NTSC (262 lines), ~50 PAL (312 lines)
 	static void setVideoStandard(int standard)
@@ -46,8 +49,8 @@ public:
 	bool audioSystemInited = false;
 	float sampleRate = 0;
 
-	// the S-DSP produces 32000 samples per second
-	static constexpr double dspSampleRate = 32000.0;
+	// the S-DSP produces a sample every 32 SPC700 cycles (~32000 per second)
+	static constexpr double dspSampleRate = spcClock / 32.0;
 
 	audioSystem();
 	void setAudioOutput(bool v) { outputAudio = v; }

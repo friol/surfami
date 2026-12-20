@@ -111,7 +111,7 @@ while (($pending.Count -gt 0) -or ($running.Count -gt 0))
         Copy-Item -LiteralPath $ipl -Destination (Join-Path $work "roms")
         if (Test-Path -LiteralPath $dsp1) { Copy-Item -LiteralPath $dsp1 -Destination (Join-Path $work "roms") }
 
-        $romPath = Join-Path $config.romDir $t.rom
+        $romPath = ($config.romDir.TrimEnd("/", "\") + "\" + $t.rom)   # not Join-Path: it would turn the "/" of an archive entry into "\"
         $checkpoints = (@(Get-TestSetting $t "checkpoints") | ForEach-Object { "$_" }) -join ","
         $joypad = Get-TestSetting $t "input"
         if ([string]::IsNullOrEmpty($joypad)) { $joypad = "-" }

@@ -107,6 +107,25 @@
     { "name": "suzuka-8-hours", "rom": "Suzuka 8 Hours.7z|Suzuka 8 Hours (U).smc", "full": true },
     { "name": "teenage-mutant-ninja-turtles-iv-turtles-in-time", "rom": "Teenage Mutant Ninja Turtles IV - Turtles in Time.7z|Teenage Mutant Ninja Turtles IV - Turtles in Time (U) [!].smc", "full": true },
     { "name": "uniracers", "rom": "Uniracers.7z|Uniracers (U) [!].smc", "full": true },
-    { "name": "untouchables-the", "rom": "Untouchables, The.7z|Untouchables, The (U).smc", "input": "650:start:4,800:start:4,950:start:4,1050:start:4", "full": true }
+    { "name": "untouchables-the", "rom": "Untouchables, The.7z|Untouchables, The (U).smc", "input": "650:start:4,800:start:4,950:start:4,1050:start:4", "full": true },
+    { "name": "2-68-mhz-demo-pd", "rom": "2.68_mhz_demo_(pd).zip", "full": true },
+    { "name": "bishoujo-senshi-sailor-moon-another-story-j", "rom": "Bishoujo Senshi Sailor Moon - Another Story.7z|Bishoujo Senshi Sailor Moon - Another Story (J).smc", "full": true },
+    { "name": "cyber-knight-j", "rom": "Cyber Knight.7z|Cyber Knight (J).smc", "full": true },
+    { "name": "cyber-spin-u", "rom": "Cyber Spin.7z|Cyber Spin (U) [!].smc", "full": true },
+    { "name": "cybernator-u", "rom": "Cybernator.7z|Cybernator (U).smc", "full": true },
+    { "name": "cyborg-009-j", "rom": "Cyborg 009.7z|Cyborg 009 (J).smc", "full": true },
+    { "name": "cynix-snes-demo-2", "rom": "Cynix_SNES_Demo_2.smc", "full": true },
+    { "name": "d-force-u", "rom": "D-Force.7z|D-Force (U).smc", "full": true },
+    { "name": "daffy-duck-the-marvin-missions-e", "rom": "Daffy Duck - The Marvin Missions (E).smc", "full": true },
+    { "name": "doom-e", "rom": "Doom (E) [!].smc", "full": true },
+    { "name": "doomsday-warrior-u", "rom": "Doomsday Warrior.7z|Doomsday Warrior (U) [!].smc", "full": true },
+    { "name": "doraemon-nobita-to-yousei-no-kuni-j", "rom": "Doraemon - Nobita to Yousei no Kuni.7z|Doraemon - Nobita to Yousei no Kuni (J).smc", "full": true },
+    { "name": "hello", "rom": "hello.sfc", "full": true },
+    { "name": "snes-burn-in-test-cartridge-rev-d", "rom": "SNES Burn-in Test Cartridge (Rev. D).sfc", "full": true },
+    { "name": "snes-tests-cputest-basic", "rom": "snes-tests.zip|cputest/cputest-basic.sfc", "full": true },
+    { "name": "snes-tests-cputest-full", "rom": "snes-tests.zip|cputest/cputest-full.sfc", "full": true },
+    { "name": "snes-tests-spctest", "rom": "snes-tests.zip|spctest/spctest.sfc", "full": true },
+    { "name": "star-fox-u", "rom": "Star Fox (U) (V1.2) [!].smc", "note": "SuperFX", "full": true },
+    { "name": "taurus-final-insect", "rom": "Taurus_Final_Insect.smc", "full": true }
   ]
 }
