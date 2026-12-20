@@ -50,7 +50,7 @@
 
 #pragma comment(lib, "windowscodecs.lib")
 
-const  char* g_surfamiVersion = "1.1.1";
+const  char* g_surfamiVersion = "1.2.0";
 
 struct WGL_WindowData { HDC hDC; };
 
@@ -71,6 +71,7 @@ static bool             g_noThrottle = false;
 static bool             g_noThrottleChecked = false; // UI checkbox; the "\" key enables no throttling only while held
 static bool             g_paused = false;           // P toggles it: the emulation stops, the UI keeps running
 static frameRunner      g_frameRunner;              // runs the emulation one video frame at a time
+static unsigned long long g_emuFrames = 0;        // video frames emulated since the ROM was loaded (shown in the status bar)
 
 // save states: requests from the menu/keys are served between emulated frames
 static const int        g_numStateSlots = 4;
@@ -1288,6 +1289,7 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
         theCPU.powerOn();
         theAudioSys.flush();
         g_frameRunner.reset();
+        g_emuFrames = 0;
         totCPUCycles = 0;
         romLoadingLog.clear();
         g_romBaseName.clear();
@@ -1651,8 +1653,8 @@ void displayStatusBar()
             }
 
             // fps right-aligned
-            char fpsText[32];
-            sprintf_s(fpsText, "%.1f fps", ImGui::GetIO().Framerate);
+            char fpsText[64];
+            sprintf_s(fpsText, "frame %llu   %.1f fps", g_emuFrames, ImGui::GetIO().Framerate);
             const float textWidth = ImGui::CalcTextSize(fpsText).x;
             ImGui::SameLine(ImGui::GetWindowWidth() - textWidth - ImGui::GetStyle().WindowPadding.x * 2.0f);
             ImGui::Text("%s", fpsText);
@@ -2019,6 +2021,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             {
                 emustatus = 0;
             }
+            else g_emuFrames++;
         }
 
         if (emustatus != -1) handleStateRequests(theCPU, theMMU, thePPU, theAPU, theAudioSys, totCPUCycles);

@@ -100,6 +100,10 @@ private:
 	void doEor(pAddrModeFun fn);
 	void doLsr(pAddrModeFun fn);
 	void doAnd(pAddrModeFun fn);
+	unsigned char aluAdc(unsigned char a, unsigned char b);
+	unsigned char aluSbc(unsigned char a, unsigned char b);
+	void aluCmp(unsigned char a, unsigned char b);
+	unsigned char packPSW();
 	int doBNE();
 	int doBranch(signed char offs, bool condition);
 

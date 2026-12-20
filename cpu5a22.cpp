@@ -616,6 +616,13 @@ int cpu5a22::stepOne()
 			irqRequested = false;
 			interruptCycles = 8;
 		}
+		else if (waitingForIrq)
+		{
+			// WAI ends when an IRQ is asserted even if it is masked (I flag set): the program goes on with the next
+			// instruction, the interrupt stays pending (the games wait for the SuperFX STOP IRQ like this)
+			regPC += 1;
+			waitingForIrq = false;
+		}
 	}
 
 	unsigned char nextOpcode = pMMU->read8((regPB << 16) | regPC);

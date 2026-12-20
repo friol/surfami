@@ -1282,6 +1282,37 @@ void apu::doAnd(pAddrModeFun fn)
 	doFlagsNZ(regA);
 }
 
+// ALU helpers, shared by the opcodes that read their operands in different ways
+
+unsigned char apu::aluAdc(unsigned char a, unsigned char b)
+{
+	const int fc = flagC ? 1 : 0;
+	const int result = a + b + fc;
+	flagV = (~(a ^ b) & (a ^ result) & 0x80) != 0;
+	flagH = ((a & 0xf) + (b & 0xf) + fc) > 0xf;
+	flagC = result > 0xff;
+	doFlagsNZ((unsigned char)result);
+	return (unsigned char)result;
+}
+
+unsigned char apu::aluSbc(unsigned char a, unsigned char b)
+{
+	return aluAdc(a, b ^ 0xff);
+}
+
+void apu::aluCmp(unsigned char a, unsigned char b)
+{
+	const int result = a - b;
+	flagC = result >= 0;
+	doFlagsNZ((unsigned char)result);
+}
+
+unsigned char apu::packPSW()
+{
+	return ((flagN ? 1 : 0) << 7) | ((flagV ? 1 : 0) << 6) | ((flagP ? 1 : 0) << 5) | ((flagB ? 1 : 0) << 4) |
+		((flagH ? 1 : 0) << 3) | ((flagI ? 1 : 0) << 2) | ((flagZ ? 1 : 0) << 1) | (flagC ? 1 : 0);
+}
+
 // addressing modez
 
 unsigned short int apu::addrModePC()
@@ -1377,7 +1408,7 @@ unsigned short int apu::addrAbsY()
 
 unsigned short int apu::addrDPX()
 {
-	unsigned short int adr = ((this->*read8)(regPC + 1)+regX)&0xff;
+	unsigned short int adr = ((this->*read8)((regPC + 1) & 0xffff) + regX) & 0xff;
 	if (flagP) adr |= 0x100;
 	return adr;
 }
@@ -3538,6 +3569,133 @@ int apu::stepOne()
 			doFlagsNZ(regA);
 			regPC += 2;
 			cycles = 6;
+			break;
+		}
+		// opcodes that were missing (hello.sfc starts its sound driver with RETI)
+		case 0x06: { /* OR A,(X) */ regA |= (this->*read8)(addrModeX()); doFlagsNZ(regA); regPC += 1; cycles = 3; break; }
+		case 0x46: { /* EOR A,(X) */ regA ^= (this->*read8)(addrModeX()); doFlagsNZ(regA); regPC += 1; cycles = 3; break; }
+		case 0x55: { /* EOR A,!a+X */ regA ^= (this->*read8)(addrAbsX()); doFlagsNZ(regA); regPC += 3; cycles = 5; break; }
+		case 0x27: { /* AND A,[d+X] */ regA &= (this->*read8)(addrIndirectX()); doFlagsNZ(regA); regPC += 2; cycles = 6; break; }
+		case 0x47: { /* EOR A,[d+X] */ regA ^= (this->*read8)(addrIndirectX()); doFlagsNZ(regA); regPC += 2; cycles = 6; break; }
+		case 0x67: { /* CMP A,[d+X] */ aluCmp(regA, (this->*read8)(addrIndirectX())); regPC += 2; cycles = 6; break; }
+		case 0x86: { /* ADC A,(X) */ regA = aluAdc(regA, (this->*read8)(addrModeX())); regPC += 1; cycles = 3; break; }
+		case 0x87: { /* ADC A,[d+X] */ regA = aluAdc(regA, (this->*read8)(addrIndirectX())); regPC += 2; cycles = 6; break; }
+		case 0xa6: { /* SBC A,(X) */ regA = aluSbc(regA, (this->*read8)(addrModeX())); regPC += 1; cycles = 3; break; }
+		case 0xa7: { /* SBC A,[d+X] */ regA = aluSbc(regA, (this->*read8)(addrIndirectX())); regPC += 2; cycles = 6; break; }
+		case 0x19:
+		case 0x59:
+		case 0x79:
+		case 0x99:
+		case 0xb9:
+		{
+			// OR / EOR / CMP / ADC / SBC (X),(Y)
+			const unsigned short int page = flagP ? 0x100 : 0;
+			const unsigned char src = (this->*read8)(page | regY);
+			const unsigned char dst = (this->*read8)(page | regX);
+			unsigned char result = 0;
+			switch (nextOpcode)
+			{
+				case 0x19: result = dst | src; doFlagsNZ(result); break;
+				case 0x59: result = dst ^ src; doFlagsNZ(result); break;
+				case 0x99: result = aluAdc(dst, src); break;
+				case 0xb9: result = aluSbc(dst, src); break;
+				default: aluCmp(dst, src); break;
+			}
+			if (nextOpcode != 0x79) (this->*write8)(page | regX, result);
+			regPC += 1;
+			cycles = 5;
+			break;
+		}
+		case 0x0a:
+		case 0x2a:
+		case 0x4a:
+		case 0x6a:
+		{
+			// OR1 C,m.b / OR1 C,/m.b / AND1 C,m.b / AND1 C,/m.b
+			unsigned short int adr = 0;
+			const unsigned char bit = addrAbsBit(&adr);
+			bool value = ((this->*read8)(adr) >> bit) & 1;
+			if (nextOpcode & 0x20) value = !value;
+			if (nextOpcode & 0x40) flagC = flagC && value;
+			else flagC = flagC || value;
+			regPC += 3;
+			cycles = (nextOpcode & 0x40) ? 4 : 5;
+			break;
+		}
+		case 0x2c:
+		case 0x3b:
+		{
+			// ROL !a / ROL d+X
+			const unsigned short int addr = (nextOpcode == 0x2c) ? addrAbs() : addrDPX();
+			unsigned char val = (this->*read8)(addr);
+			const bool newC = val & 0x80;
+			val = (val << 1) | (flagC ? 1 : 0);
+			flagC = newC;
+			doFlagsNZ(val);
+			(this->*write8)(addr, val);
+			regPC += (nextOpcode == 0x2c) ? 3 : 2;
+			cycles = 5;
+			break;
+		}
+		case 0x0f:
+		{
+			// BRK: like TCALL 0 with the flags pushed too, B set and interrupts disabled
+			regPC += 1;
+			(this->*write8)(0x100 | regSP, regPC >> 8); regSP = (regSP - 1) & 0xff;
+			(this->*write8)(0x100 | regSP, regPC & 0xff); regSP = (regSP - 1) & 0xff;
+			(this->*write8)(0x100 | regSP, packPSW()); regSP = (regSP - 1) & 0xff;
+			flagB = true;
+			flagI = false;
+			regPC = (this->*read8)(0xffde) | ((this->*read8)(0xffdf) << 8);
+			cycles = 8;
+			break;
+		}
+		case 0x7f:
+		{
+			// RETI: the flags, then the return address, from the stack
+			regSP = (regSP + 1) & 0xff;
+			const unsigned char flags = (this->*read8)(0x100 | regSP);
+			flagN = flags & 0x80;
+			flagV = flags & 0x40;
+			flagP = flags & 0x20;
+			flagB = flags & 0x10;
+			flagH = flags & 8;
+			flagI = flags & 4;
+			flagZ = flags & 2;
+			flagC = flags & 1;
+			regSP = (regSP + 1) & 0xff;
+			const unsigned char low = (this->*read8)(0x100 | regSP);
+			regSP = (regSP + 1) & 0xff;
+			const unsigned char high = (this->*read8)(0x100 | regSP);
+			regPC = low | (high << 8);
+			cycles = 6;
+			break;
+		}
+		case 0xdf:
+		{
+			// DAA
+			if (flagC || regA > 0x99) { regA += 0x60; flagC = true; }
+			if (flagH || (regA & 0xf) > 9) regA += 6;
+			doFlagsNZ(regA);
+			regPC += 1;
+			cycles = 3;
+			break;
+		}
+		case 0xbe:
+		{
+			// DAS
+			if (!flagC || regA > 0x99) { regA -= 0x60; flagC = false; }
+			if (!flagH || (regA & 0xf) > 9) regA -= 6;
+			doFlagsNZ(regA);
+			regPC += 1;
+			cycles = 3;
+			break;
+		}
+		case 0xef:
+		case 0xff:
+		{
+			// SLEEP / STOP: the SPC700 halts until reset (the PC doesn't move)
+			cycles = 3;
 			break;
 		}
 		default:

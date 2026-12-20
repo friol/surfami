@@ -37,6 +37,7 @@ $resultsDir = Join-Path $testsDir "results"
 $baselineDir = Join-Path $testsDir "baseline"
 $workRoot = Join-Path $testsDir "work"
 $ipl = Join-Path $root "roms\ipl.rom"
+$dsp1 = Join-Path $root "roms\dsp1b.rom"   # DSP-1 program ROM: optional, needed by the DSP-1 games (Pilotwings, Super Mario Kart...)
 
 # --- test selection
 # a ROM inside an archive with more than one is written "archive.7z|entry" in romtests.json
@@ -108,6 +109,7 @@ while (($pending.Count -gt 0) -or ($running.Count -gt 0))
         foreach ($d in $work, $out) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
         New-Item -ItemType Directory -Force -Path (Join-Path $work "roms"), $out | Out-Null
         Copy-Item -LiteralPath $ipl -Destination (Join-Path $work "roms")
+        if (Test-Path -LiteralPath $dsp1) { Copy-Item -LiteralPath $dsp1 -Destination (Join-Path $work "roms") }
 
         $romPath = Join-Path $config.romDir $t.rom
         $checkpoints = (@(Get-TestSetting $t "checkpoints") | ForEach-Object { "$_" }) -join ","

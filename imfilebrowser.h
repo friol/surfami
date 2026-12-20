@@ -140,6 +140,7 @@ namespace ImGui
         };
 
         static std::string ToLower(const std::string &s);
+        void SortFileRecords();
 
         void UpdateFileRecords();
 
@@ -1038,6 +1039,22 @@ inline void ImGui::FileBrowser::SetInputName(std::string_view input)
     }
 }
 
+// directories first, then alphabetical order ignoring the case; ".." always on top
+inline void ImGui::FileBrowser::SortFileRecords()
+{
+    std::stable_sort(fileRecords_.begin(), fileRecords_.end(),
+        [](const FileRecord &L, const FileRecord &R)
+    {
+        const bool lUp = L.name == "..", rUp = R.name == "..";
+        if(lUp != rUp) return lUp;
+        if(L.isDir != R.isDir) return L.isDir;
+        const std::string l = ToLower(u8StrToStr(L.name.u8string()));
+        const std::string r = ToLower(u8StrToStr(R.name.u8string()));
+        if(l != r) return l < r;
+        return L.name < R.name;
+    });
+}
+
 inline std::string ImGui::FileBrowser::ToLower(const std::string &s)
 {
     std::string ret = s;
@@ -1054,7 +1071,7 @@ inline void ImGui::FileBrowser::UpdateFileRecords()
 
     if(inArchive_)
     {
-        // list the archive entries, in archive order
+        // list the archive entries, in alphabetical order (case insensitive)
         std::vector<std::string> entries;
         if(archiveLister_ && archiveLister_(archivePath_, entries))
         {
@@ -1067,6 +1084,7 @@ inline void ImGui::FileBrowser::UpdateFileRecords()
                 rcd.showName = "[F] " + entry;
                 fileRecords_.push_back(rcd);
             }
+            SortFileRecords();
         }
         ClearRangeSelectionState();
         return;
@@ -1111,11 +1129,7 @@ inline void ImGui::FileBrowser::UpdateFileRecords()
         fileRecords_.push_back(rcd);
     }
 
-    std::sort(fileRecords_.begin(), fileRecords_.end(),
-        [](const FileRecord &L, const FileRecord &R)
-    {
-        return (L.isDir ^ R.isDir) ? L.isDir : (L.name < R.name);
-    });
+    SortFileRecords();
 
     ClearRangeSelectionState();
 }

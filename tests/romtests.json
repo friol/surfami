@@ -4,7 +4,7 @@
   "tests": [
     { "name": "smw-pal", "rom": "Super Mario World (E) (v1.1).sfc", "note": "PAL, overscan, mosaic" },
     { "name": "actraiser", "rom": "ActRaiser (U) [!].smc", "note": "CPU/APU port handshake" },
-    { "name": "zool", "rom": "Zool (E).smc", "note": "long DMA during NMI", "input": "400:start:4,800:start:4,950:start:4" },
+    { "name": "zool", "rom": "Zool (E).smc", "note": "long DMA during NMI", "checkpoints": [ 400, 800, 1100 ], "input": "400:start:4,800:start:4,950:start:4,1100:start:4" },
     { "name": "robocop", "rom": "Robocop Versus The Terminator (E).smc", "note": "V-IRQ enabled on the current line" },
     { "name": "prince-of-persia", "rom": "Prince of Persia (E) [!].smc", "note": "sprite priority" },
     { "name": "dkc", "rom": "Donkey Kong Country (Europe) (En,Fr,De).sfc", "note": "HiROM" },
@@ -33,7 +33,7 @@
     { "name": "earthworm-jim-e", "rom": "Earthworm Jim (E).sfc", "full": true },
     { "name": "earthworm-jim-2-e", "rom": "Earthworm Jim 2 (E).sfc", "full": true },
     { "name": "earthworm-jim-2-u", "rom": "Earthworm Jim 2 (U).sfc", "full": true },
-    { "name": "futbol-argentino-96-unl", "rom": "Futbol Argentino '96 (Unl) [!].smc", "full": true },
+    { "name": "futbol-argentino-96-unl", "rom": "Futbol Argentino '96 (Unl) [!].smc", "input": "400:start:4,700:start:4,1000:start:4,1200:start:4", "full": true },
     { "name": "futebol-brasileiro-96-unl", "rom": "Futebol Brasileiro '96 (Unl).smc", "full": true },
     { "name": "home-alone-u", "rom": "Home Alone (U).smc", "full": true },
     { "name": "incredible-crash-dummies-the-e", "rom": "Incredible Crash Dummies, The (E).smc", "full": true },
@@ -107,6 +107,6 @@
     { "name": "suzuka-8-hours", "rom": "Suzuka 8 Hours.7z|Suzuka 8 Hours (U).smc", "full": true },
     { "name": "teenage-mutant-ninja-turtles-iv-turtles-in-time", "rom": "Teenage Mutant Ninja Turtles IV - Turtles in Time.7z|Teenage Mutant Ninja Turtles IV - Turtles in Time (U) [!].smc", "full": true },
     { "name": "uniracers", "rom": "Uniracers.7z|Uniracers (U) [!].smc", "full": true },
-    { "name": "untouchables-the", "rom": "Untouchables, The.7z|Untouchables, The (U).smc", "full": true }
+    { "name": "untouchables-the", "rom": "Untouchables, The.7z|Untouchables, The (U).smc", "input": "650:start:4,800:start:4,950:start:4,1050:start:4", "full": true }
   ]
 }

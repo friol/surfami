@@ -1151,7 +1151,8 @@ unsigned char mmu::readBus(unsigned int address)
 		{
 			/* Horizontal counter data by ext/soft latch */
 			//return (unsigned char)(rand()%256);
-			int hPos = pPPU->internalCyclesCounter / 4;
+			// internalCyclesCounter counts units of 6 master clocks, a dot is 4 master clocks
+			int hPos = (pPPU->internalCyclesCounter * 6) / 4;
 			if (m_read_ophct)
 			{
 				pPPU->m_ppu2_open_bus &= 0xfe;
