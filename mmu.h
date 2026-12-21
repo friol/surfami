@@ -11,9 +11,11 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <random>
 #include "necdsp.h"
 #include "superfx.h"
 #include "sdd1.h"
+#include "sa1.h"
 #include "ppu.h"
 #include "apu.h"
 #include "cpu5a22.h"
@@ -72,6 +74,13 @@ private:
 	int isHiRom = false;
 	bool hasSRAM = false;
 	unsigned int sramSize = 0;
+	// LoROM: SRAM in banks $70-$7D/$F0-$FF at $0000-$7FFF; with a ROM up to 2MB and SRAM up to 32KB the whole bank
+	// mirrors it, otherwise $8000-$FFFF is ROM (e.g. Fire Emblem - Thracia 776, 4MB)
+	bool loRomSramWholeBank = true;
+	bool isLoRomSram(unsigned char bank, unsigned short int adr) const
+	{
+		return (((bank >= 0x70) && (bank < 0x7e)) || (bank >= 0xf0)) && ((adr < 0x8000) || loRomSramWholeBank);
+	}
 	std::string sramFileName = "";
 	std::vector<unsigned char> sram;
 	// HiROM: 8K of SRAM at $6000-$7FFF of each bank $20-$3F/$A0-$BF, consecutive banks map consecutive 8K blocks
@@ -171,6 +180,12 @@ private:
 	bool sdd1Read(unsigned int address, unsigned char& val);
 	bool sdd1Write(unsigned int address, unsigned char val);
 
+	// SA-1: a second 65816 running in parallel, brought up to date at every CPU access to its registers, I-RAM and
+	// BW-RAM, and after every CPU instruction (syncCoprocessors). Its BW-RAM is the SRAM
+	std::unique_ptr<sa1> sa1Chip;
+	void sa1CatchUp() { if (masterClockNow) sa1Chip->runUntil(masterClockNow()); }
+	void sa1UpdateIRQ();
+
 	// CPU data bus (MDR): last value read or written, returned when reading unmapped addresses
 	unsigned char cpuOpenBus = 0;
 	static bool isOpenBusAddress(unsigned short int adr);
@@ -180,6 +195,12 @@ public:
 
 	mmu(ppu& thePPU,apu& theAPU);
 	void powerOn();
+
+	// power-on contents of WRAM and of a new SRAM: random bytes, as on the hardware (and Mesen's default); some
+	// games depend on it (e.g. Death Brade, Super Keiba 2). Seed 0: a different one at every power on; the tests
+	// set a fixed seed, so their results can be reproduced
+	static inline unsigned int ramPowerOnSeed = 0;
+	void fillPowerOnRandom(unsigned char* data, size_t length);
 	void saveSram();
 	void setCPU(cpu5a22& theCPU) { pCPU = &theCPU; }
 	void write8(unsigned int address, unsigned char val);
@@ -206,8 +227,17 @@ public:
 		sdd1Chip = std::make_unique<sdd1>();
 		sdd1Chip->attach(romImage);
 	}
-	// coprocessors running on their own (SuperFX) catch up to the master clock "now"
-	void syncCoprocessors(long long now) { if (gsu) gsuRunUntil(now); }
+	void attachSA1(const std::vector<unsigned char>& romImage)
+	{
+		sa1Chip = std::make_unique<sa1>();
+		sa1Chip->attach(romImage, sram.data(), sramSize, standard == 1);
+	}
+	// coprocessors running on their own (SuperFX, SA-1) catch up to the master clock "now"
+	void syncCoprocessors(long long now)
+	{
+		if (gsu) gsuRunUntil(now);
+		if (sa1Chip) { sa1Chip->runUntil(now); sa1UpdateIRQ(); }
+	}
 	// the master clock of the current access: the base plus the clocks elapsed in the current instruction
 	int getElapsedInInstruction() { return accessCount * 6 + extraMasterClocks; }
 	int getAccessCount() { return accessCount; } // memory accesses of the current instruction (diagnostics)
@@ -254,6 +284,7 @@ public:
 	void clearNMIFlag() { nmiFlag = false; nmiFlagReadEarly = false; }
 	void setStandard(int val) { standard = val; pPPU->setStandard(val); }
 	void setHiRom(bool val) { isHiRom = val; }
+	void setRomSize(size_t romBytes) { loRomSramWholeBank = (romBytes <= 0x200000) && (sramSize <= 0x8000); }
 
 	void pressSelectKey(bool val) { isKeySelectPressed = val; }
 	void pressStartKey(bool val) { isKeyStartPressed = val; }

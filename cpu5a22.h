@@ -285,6 +285,8 @@ public:
 	// IRQ line of a cartridge coprocessor (SuperFX): level triggered, the IRQ is taken as long as the line is up
 	bool cartridgeIrqLine = false;
 	void setCartridgeIRQ(bool v) { cartridgeIrqLine = v; }
+	// WAI with no interrupt pending: nothing to execute until one comes (SA-1)
+	bool isWaitingForInterrupt() const { return waitingForIrq && !nmiRequested && !irqRequested && !cartridgeIrqLine; }
 	//bool getNMIFlag() { return nmiFlag;  }
 	//void clearNMIFlag() { nmiFlag = false; }
 	

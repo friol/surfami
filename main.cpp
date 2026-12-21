@@ -50,7 +50,7 @@
 
 #pragma comment(lib, "windowscodecs.lib")
 
-const  char* g_surfamiVersion = "1.3.1";
+const  char* g_surfamiVersion = "1.3.3";
 
 struct WGL_WindowData { HDC hDC; };
 
@@ -141,6 +141,16 @@ static ImVec2 drawStateSlots(ImDrawList* drawList, ImVec2 pos, float squareSize)
     const float elapsed = std::chrono::duration<float>(std::chrono::steady_clock::now() - g_slotsTime).count();
     const float alpha = elapsed < 3.0f ? 1.0f : (std::max)(0.0f, 4.0f - elapsed);
     const auto a = [alpha](int v) { return (int)(v * alpha); };
+
+    // a small caption above the row, so it is clear what the squares are
+    const float rowWidth = g_numStateSlots * squareSize + (g_numStateSlots - 1) * gap;
+    const char* caption = "save states";
+    const float captionSize = squareSize * 0.32f;
+    const ImVec2 captionExtent = font->CalcTextSizeA(captionSize, FLT_MAX, 0.0f, caption);
+    const ImVec2 captionPos(pos.x + (rowWidth - captionExtent.x) * 0.5f, pos.y - captionExtent.y - squareSize * 0.08f);
+    drawList->AddRectFilled(ImVec2(captionPos.x - captionSize * 0.3f, captionPos.y), ImVec2(captionPos.x + captionExtent.x + captionSize * 0.3f, captionPos.y + captionExtent.y),
+        IM_COL32(0, 0, 0, a(140)), captionSize * 0.25f);
+    drawList->AddText(font, captionSize, captionPos, IM_COL32(230, 230, 230, a(230)), caption);
 
     for (int i = 0;i < g_numStateSlots;i++)
     {
@@ -1698,6 +1708,7 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
     static bool bannerLoaded = false;
 
     bool openAbout = false;
+    bool openResetConfirm = false;
 
     if (ImGui::BeginMainMenuBar())
     {
@@ -1705,7 +1716,8 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
         {
             if (ImGui::MenuItem("Load rom!")) fileDialog.Open();
             const bool romLoaded = !g_romBaseName.empty();
-            if (ImGui::MenuItem("Reset", nullptr, false, romLoaded)) g_resetRequested = true;
+            // the reset powers the machine on again: what wasn't saved is lost, so it is confirmed first
+            if (ImGui::MenuItem("Reset", nullptr, false, romLoaded)) openResetConfirm = true;
             ImGui::Separator();
             if (ImGui::BeginMenu("Save state", romLoaded))
             {
@@ -1771,6 +1783,23 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
         }
 
         ImGui::EndMainMenuBar();
+    }
+
+    if (openResetConfirm) ImGui::OpenPopup("Reset");
+    if (ImGui::BeginPopupModal("Reset", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        ImGui::Text("Reset the game? Progress not saved will be lost.");
+        ImGui::Separator();
+        if (ImGui::Button("Yes", ImVec2(120, 0)))
+        {
+            g_resetRequested = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        // "No" is the default: Enter or Escape don't reset by mistake
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::Button("No", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 
     if (openAbout)

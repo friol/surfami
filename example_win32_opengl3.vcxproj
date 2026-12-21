@@ -174,6 +174,7 @@
     <ClCompile Include="necdsp.cpp" />
     <ClCompile Include="superfx.cpp" />
     <ClCompile Include="sdd1.cpp" />
+    <ClCompile Include="sa1.cpp" />
     <ClCompile Include="ppu.cpp" />
     <ClCompile Include="romLoader.cpp" />
     <ClCompile Include="thirdparty\lzma\7zAlloc.c">
@@ -278,6 +279,7 @@
     <ClInclude Include="necdsp.h" />
     <ClInclude Include="superfx.h" />
     <ClInclude Include="sdd1.h" />
+    <ClInclude Include="sa1.h" />
     <ClInclude Include="stateSerializer.h" />
     <ClInclude Include="spc700tester.h" />
     <ClInclude Include="testMMU.h" />

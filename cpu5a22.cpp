@@ -23,14 +23,7 @@ extern logger glbTheLogger;
 cpu5a22::cpu5a22(genericMMU* theMMU,bool isTestMMUVar)
 {
 	isTestMMU = isTestMMUVar;
-	if (isTestMMU)
-	{
-		pMMU = (testMMU*)theMMU;
-	}
-	else
-	{
-		pMMU = (mmu*)theMMU;
-	}
+	pMMU = theMMU;
 
 	powerOn();
 }

@@ -313,7 +313,7 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 			for (unsigned char mirror = 0; mirror < (0x80 / chunks); mirror++)
 			{
 				//	(Q3-Q4) 32k (0x8000) consecutive chunks to banks 0x80-0xff, upper halfs (0x8000-0xffff)
-				if ((bank + (i / 0x8000) + (mirror * chunks)) < 0xff)
+				if ((bank + (i / 0x8000) + (mirror * chunks)) <= 0xff)
 				{
 					pSnesRAM[((bank + (i / 0x8000) + (mirror * chunks)) << 16) | 0x8000 + (i % 0x8000)] = romContents[i];
 				}
@@ -391,10 +391,9 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 		{
 			loadLog.push_back("Allocating and saving new SRAM");
 			hasSram = true;
-			for (unsigned int b = 0;b < sramSize;b++)
-			{
-				sramData.push_back(0);
-			}
+			// a new battery RAM holds random bytes, as on the hardware
+			sramData.resize(sramSize);
+			theMMU.fillPowerOnRandom(sramData.data(), sramData.size());
 		}
 	}
 
@@ -413,6 +412,7 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 		theMMU.hasSram(sramFileName, (unsigned int)sramData.size());
 		theMMU.loadSram(sramData);
 	}
+	theMMU.setRomSize(romContents.size());
 
 	// coprocessors: DSP-1, SuperFX and S-DD1 are emulated, the game won't work with the others
 	if (coprocessor == "DSP-1") coprocessorSupported = loadDSP1(theMMU, isHirom, romContents.size(), loadLog);
@@ -424,6 +424,11 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 	else if (coprocessor == "S-DD1")
 	{
 		theMMU.attachSDD1(romContents);
+		coprocessorSupported = true;
+	}
+	else if (coprocessor == "SA-1")
+	{
+		theMMU.attachSA1(romContents);
 		coprocessorSupported = true;
 	}
 	else coprocessorSupported = coprocessor.empty();

@@ -66,7 +66,7 @@ if (-not (Test-Path -LiteralPath $ipl)) { Write-Host "Missing $ipl (SPC700 boot 
 
 # --- build the test program when its sources are newer than the executable
 
-$coreSources = @("apu.cpp", "cpu5a22.cpp", "mmu.cpp", "necdsp.cpp", "superfx.cpp", "sdd1.cpp", "ppu.cpp", "romLoader.cpp", "romArchive.cpp", "logger.cpp", "saveState.cpp") | ForEach-Object { Join-Path $root $_ }
+$coreSources = @("apu.cpp", "cpu5a22.cpp", "mmu.cpp", "necdsp.cpp", "superfx.cpp", "sdd1.cpp", "sa1.cpp", "ppu.cpp", "romLoader.cpp", "romArchive.cpp", "logger.cpp", "saveState.cpp") | ForEach-Object { Join-Path $root $_ }
 $cSources = @(Get-ChildItem -LiteralPath (Join-Path $root "thirdparty\lzma") -Filter *.c | ForEach-Object { $_.FullName }) + @(Join-Path $root "thirdparty\miniz\miniz.c")
 $testSource = Join-Path $testsDir "surfamiTest.cpp"
 

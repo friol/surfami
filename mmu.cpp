@@ -16,10 +16,23 @@ mmu::mmu(ppu& thePPU,apu& theAPU)
 	powerOn();
 }
 
+void mmu::fillPowerOnRandom(unsigned char* data, size_t length)
+{
+	static std::mt19937 generator(ramPowerOnSeed ? ramPowerOnSeed : std::random_device{}());
+	static unsigned int generatorSeed = ramPowerOnSeed;
+	if (ramPowerOnSeed && (ramPowerOnSeed != generatorSeed))
+	{
+		generator.seed(ramPowerOnSeed);
+		generatorSeed = ramPowerOnSeed;
+	}
+	for (size_t i = 0; i < length; i++) data[i] = (unsigned char)(generator() & 0xff);
+}
+
 // state at power on: memory (ROM and SRAM included) and registers cleared, no ROM loaded
 void mmu::powerOn()
 {
 	memset(snesRAM, 0, 0x1000000);
+	fillPowerOnRandom(snesRAM + 0x7e0000, 0x20000);
 
 	nmiFlag = false;
 	nmiFlagReadEarly = false;
@@ -32,6 +45,7 @@ void mmu::powerOn()
 
 	isHiRom = false;
 	hasSRAM = false;
+	loRomSramWholeBank = true;
 	sramSize = 0;
 	sramFileName = "";
 	sram.clear();
@@ -66,8 +80,15 @@ void mmu::powerOn()
 	dspLastClock = 0;
 	gsu.reset();
 	sdd1Chip.reset();
+	sa1Chip.reset();
 	gsuLastClock = 0;
 	if (pCPU) pCPU->setCartridgeIRQ(false);
+}
+
+// the SA-1 IRQ line to the CPU: messages from the SA-1, character conversion DMA
+void mmu::sa1UpdateIRQ()
+{
+	if (pCPU) pCPU->setCartridgeIRQ(sa1Chip->snesIrqLine());
 }
 
 void mmu::serialize(stateSerializer& s)
@@ -105,6 +126,11 @@ void mmu::serialize(stateSerializer& s)
 	// the same ROM is loaded when a state is restored, so the DSP is there in both cases
 	if (dsp) dsp->serialize(s);
 	if (sdd1Chip) sdd1Chip->serialize(s);
+	if (sa1Chip)
+	{
+		sa1Chip->serialize(s);
+		sa1UpdateIRQ();
+	}
 	if (gsu)
 	{
 		gsu->serialize(s);
@@ -649,6 +675,17 @@ void mmu::write8(unsigned int address, unsigned char val)
 		return;
 	}
 
+	if (sa1Chip)
+	{
+		if (sa1::isSharedAddress(address)) sa1CatchUp();
+		if (sa1Chip->cpuWrite(address, val))
+		{
+			cpuOpenBus = val;
+			sa1UpdateIRQ();
+			return;
+		}
+	}
+
 	if (gsuWrite(address, val))
 	{
 		cpuOpenBus = val;
@@ -1134,7 +1171,7 @@ void mmu::write8(unsigned int address, unsigned char val)
 		if (
 			(!isHiRom) && 
 			hasSRAM && 
-			( ((bank_nr >= 0x70) && (bank_nr < 0x7e)) || (bank_nr>=0xf0) )
+			isLoRomSram(bank_nr, adr)
 		   )
 		{
 			sram[adr % sramSize] = val;
@@ -1180,6 +1217,15 @@ unsigned char mmu::readBus(unsigned int address)
 	}
 
 	unsigned char gsuVal = 0;
+	if (sa1Chip)
+	{
+		if (sa1::isSharedAddress(address)) sa1CatchUp();
+		if (sa1Chip->cpuRead(address, cpuOpenBus, gsuVal))
+		{
+			sa1UpdateIRQ();
+			return gsuVal;
+		}
+	}
 	if (gsuRead(address, gsuVal)) return gsuVal;
 	if (sdd1Read(address, gsuVal)) return gsuVal;
 
@@ -1551,14 +1597,14 @@ unsigned char mmu::readBus(unsigned int address)
 		// and refuse to run, thinking you are using a copier 
 		if ((!isHiRom) && (!hasSRAM))
 		{
-			if ((bank_nr >= 0x70) && (bank_nr < 0x7e))
+			if ((bank_nr >= 0x70) && (bank_nr < 0x7e) && ((adr < 0x8000) || loRomSramWholeBank))
 			{
 				return 0;
 			}
 		}
 		else if ((!isHiRom) && (hasSRAM))
 		{
-			if ( ((bank_nr >= 0x70) && (bank_nr < 0x7e)) || (bank_nr>=0xf0) ) 
+			if (isLoRomSram(bank_nr, adr))
 			{
 				return sram[adr % sramSize];
 			}

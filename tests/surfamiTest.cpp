@@ -219,6 +219,9 @@ int main(int argc, char** argv)
 	std::ostringstream json;
 	json << "{\n  \"rom\": \"" << romName.substr(romName.find_last_of("/\\") + 1) << "\",\n";
 
+	// the same power-on WRAM/SRAM contents at every run
+	mmu::ramPowerOnSeed = 0x5eed;
+
 	ppu thePPU;
 	apu theAPU;
 	if (!theAPU.isBootRomLoaded()) { printf("roms/ipl.rom not found in the current directory\n"); return 2; }
