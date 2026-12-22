@@ -278,6 +278,47 @@ void romLoader::checkRomType(std::vector<unsigned char>* romContents, bool& isHi
 	loadLog.push_back("ROM is NTSC");
 }
 
+// header fields and the checksum computed as the cartridge one: the sum of all the bytes, where a ROM whose size is
+// not a power of 2 has its last part repeated up to the next power of 2 (e.g. 3MB = 2MB + 1MB twice)
+void romLoader::readHeaderInfo(const std::vector<unsigned char>& romContents, bool isHirom)
+{
+	headerInfo = romHeaderInfo();
+	const unsigned int base = isHirom ? 0xffc0 : 0x7fc0;
+	if (romContents.size() < base + 0x40) return;
+
+	headerInfo.valid = true;
+	headerInfo.headerAddress = base;
+	for (unsigned int i = 0;i < 21;i++)
+	{
+		const unsigned char c = romContents[base + i];
+		headerInfo.title += ((c >= 0x20) && (c < 0x7f)) ? (char)c : '.';
+	}
+	while (!headerInfo.title.empty() && (headerInfo.title.back() == ' ')) headerInfo.title.pop_back();
+	headerInfo.mapMode = romContents[base + 0x15];
+	headerInfo.chipset = romContents[base + 0x16];
+	headerInfo.romSizeCode = romContents[base + 0x17];
+	headerInfo.sramSizeCode = romContents[base + 0x18];
+	headerInfo.country = romContents[base + 0x19];
+	headerInfo.developer = romContents[base + 0x1a];
+	headerInfo.version = romContents[base + 0x1b];
+	headerInfo.complement = (unsigned short int)(romContents[base + 0x1c] | (romContents[base + 0x1d] << 8));
+	headerInfo.checksum = (unsigned short int)(romContents[base + 0x1e] | (romContents[base + 0x1f] << 8));
+	headerInfo.romBytes = romContents.size();
+
+	size_t power = 1;
+	while ((power * 2) <= romContents.size()) power *= 2;
+	unsigned int sum = 0;
+	for (size_t i = 0;i < power;i++) sum += romContents[i];
+	const size_t rest = romContents.size() - power;
+	if (rest > 0)
+	{
+		unsigned int restSum = 0;
+		for (size_t i = power;i < romContents.size();i++) restSum += romContents[i];
+		sum += restSum * (unsigned int)(power / rest);
+	}
+	headerInfo.computedChecksum = (unsigned short int)sum;
+}
+
 int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>& loadLog,bool& isHirom,int& videoStandard,const std::string& archiveEntry)
 {
 	std::vector<unsigned char> romContents;
@@ -296,6 +337,7 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 
 	unsigned int sramSize = 0;
 	checkRomType(&romContents, isHirom, videoStandard, loadLog,sramSize);
+	readHeaderInfo(romContents, isHirom);
 
 	//
 

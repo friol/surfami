@@ -124,6 +124,10 @@ public:
 
 	void reset() { cpuClock = 0; apuClock = 0; spcCyclesDue = 0.0; spcCyclesToStep = 0; masterClocksToPPU = 0; lastScanline = 0; }
 
+	// after loading a state: the states are saved between frames, at the start of line 0 before its DRAM refresh, which
+	// must still happen (a runner just created would skip it, and run 40 master clocks off from the run the state comes from)
+	void stateLoaded() { lastScanline = -1; }
+
 	// returns false if the CPU stopped (unknown opcode)
 	bool runFrame(cpu5a22& theCPU, mmu& theMMU, ppu& thePPU, apu& theAPU, audioSystem& theAudioSys, unsigned long int& totCPUCycles)
 	{

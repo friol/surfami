@@ -135,7 +135,7 @@ private:
 
 	unsigned int vblankStartScanline = 0xe1; // right after the visible scanlines: 225 (1-224), or 240 (1-239) with overscan
 	unsigned int cyclesPerScanline = 1364/6;
-	unsigned int hdmaStartingPos = (256 * 4)/6;
+	unsigned int hdmaStartingPos = 1104 / 6;	// HDMA of each line at H=1104 master clocks (dot 276), as on the hardware
 	unsigned int totScanlines = 262;
 	bool hdmaStartedForThisLine = false;
 

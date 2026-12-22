@@ -33,6 +33,7 @@
 #include "../romLoader.h"
 #include "../romArchive.h"
 #include "../frameRunner.h"
+#include "../saveState.h"
 
 logger glbTheLogger;
 
@@ -255,9 +256,18 @@ int main(int argc, char** argv)
 	theCPU.reset();
 	theMMU.setCPU(theCPU);
 
+	// SURFAMI_LOADSTATE=file: the run starts from a save state of this ROM (diagnostics)
+	if (getenv("SURFAMI_LOADSTATE"))
+	{
+		unsigned long int stateCycles = 0;
+		std::string errorMsg;
+		if (!loadStateFromFile(getenv("SURFAMI_LOADSTATE"), theCPU, theMMU, thePPU, theAPU, stateCycles, errorMsg)) { printf("cannot load the state: %s\n", errorMsg.c_str()); return 2; }
+	}
+
 	// diagnostics (not used by run_tests.ps1):
 	// SURFAMI_PROFILE=n      most executed CPU addresses in the first n frames (SURFAMI_PROFILE_SPC=1: SPC700 addresses)
 	// SURFAMI_TRACE=addr     last 64 instructions executed before the CPU reaches addr (hex, bank included)
+	// SURFAMI_LOADSTATE=file  the run starts from that save state (with SURFAMI_PPUDUMP=1: the PPU registers in it)
 	// SURFAMI_ACCESSCHECK=n: for n frames, the opcodes whose memory accesses exceed their cycles (impossible on the
 	// hardware: too many emulated accesses, or too few cycles)
 	if (getenv("SURFAMI_ACCESSCHECK"))
@@ -303,6 +313,7 @@ int main(int argc, char** argv)
 	json << "  \"standard\": \"" << (standard ? "PAL" : "NTSC") << "\",\n  \"checkpoints\": [\n";
 
 	frameRunner runner;
+	if (getenv("SURFAMI_LOADSTATE")) runner.stateLoaded(); // as in the run the state was saved in
 	unsigned long int totCPUCycles = 0;
 	unsigned int minSP = 0xffff;
 	bool firstCheckpoint = true;

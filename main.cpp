@@ -50,7 +50,7 @@
 
 #pragma comment(lib, "windowscodecs.lib")
 
-const  char* g_surfamiVersion = "1.3.3";
+const  char* g_surfamiVersion = "1.5.0";
 
 struct WGL_WindowData { HDC hDC; };
 
@@ -70,14 +70,70 @@ static bool             g_showFullscreenFps = false;
 static bool             g_noThrottle = false;
 static bool             g_noThrottleChecked = false; // UI checkbox; the "\" key enables no throttling only while held
 static bool             g_paused = false;           // P toggles it: the emulation stops, the UI keeps running
+static bool             g_frameStepMode = false;    // F6 pauses in frame step mode: each further F6 emulates one frame, P resumes
+static int              g_frameStepRequests = 0;    // frames to step (F6 presses not served yet)
 static frameRunner      g_frameRunner;              // runs the emulation one video frame at a time
-static unsigned long long g_emuFrames = 0;        // video frames emulated since the ROM was loaded (shown in the status bar)
+static unsigned long long g_emuFrames = 0;        // video frames emulated since the ROM or the last state was loaded (shown in the status bar)
 
 // save states: requests from the menu/keys are served between emulated frames
 static const int        g_numStateSlots = 4;
 static bool             g_resetRequested = false;   // File > Reset: power on again the loaded ROM
+static std::string      g_errorMessage;             // shown in the "Error" modal popup, then cleared
 static std::string      g_lastRomName, g_lastArchiveEntry; // what was loaded last (for Reset)
+
+// File > ROM info: what the loader found in the cartridge of the game loaded
+struct loadedRomInfo
+{
+    std::string fileName;       // the file (with the archive entry, for a ROM inside an archive)
+    romHeaderInfo header;
+    bool isHiRom = false;
+    int standard = 0;           // 0 NTSC, 1 PAL
+    std::string coprocessor;
+    bool coprocessorSupported = true;
+};
+static loadedRomInfo g_romInfo;
+
+// Settings > Aspect ratio, saved in imgui.ini ([surFami][Video] section):
+// 0 square pixels (256x224 shown as 8:7), 1 TV (pixels as wide as on a television: 8:7 NTSC, about 1.39 PAL,
+// from the region of the game), 2 4:3
+enum aspectMode { ASPECT_SQUARE, ASPECT_TV, ASPECT_4_3 };
+static int g_aspectMode = ASPECT_SQUARE;
+
+// File > Recent games: the last games loaded, most recent first, saved in imgui.ini ([surFami][RecentGames] section)
+struct recentGame { std::string romName, archiveEntry; };
+static const size_t      g_maxRecentGames = 5;
+static std::vector<recentGame> g_recentGames;
+static int               g_recentGameRequested = -1;  // index chosen in the menu, loaded by handleRomLoading
+
+// puts the game at the top of the list (once), keeping the last g_maxRecentGames
+static void addRecentGame(const std::string& romName, const std::string& archiveEntry)
+{
+    g_recentGames.erase(std::remove_if(g_recentGames.begin(), g_recentGames.end(), [&](const recentGame& g)
+        { return (_stricmp(g.romName.c_str(), romName.c_str()) == 0) && (g.archiveEntry == archiveEntry); }), g_recentGames.end());
+    g_recentGames.insert(g_recentGames.begin(), { romName, archiveEntry });
+    if (g_recentGames.size() > g_maxRecentGames) g_recentGames.resize(g_maxRecentGames);
+}
 static std::string      g_romBaseName;              // rom file name without path and extension, names the state files
+
+// height / width of the picture on screen, for a video of image_width x image_height SNES pixels
+static float displayAspectRatio(int image_width, int image_height)
+{
+    switch (g_aspectMode)
+    {
+        case ASPECT_TV:
+        {
+            // pixel aspect = TV square pixel clock / SNES dot clock (master / 4) / 2 (a line is 2 TV lines high):
+            // NTSC 12.2727 / 5.3693 / 2 = 8:7, PAL 14.75 / 5.3203 / 2 = 1.386
+            const bool pal = !g_romBaseName.empty() && (g_romInfo.standard == 1);
+            const float pixelAspect = pal ? 1.3862f : (8.0f / 7.0f);
+            return (float)image_height / ((float)image_width * pixelAspect);
+        }
+        case ASPECT_4_3:
+            return 3.0f / 4.0f;
+    }
+    return (float)image_height / (float)image_width;
+}
+
 static int              g_saveStateSlot = -1;
 static int              g_loadStateSlot = -1;
 static std::string      g_statusMsg;                // shown for a few seconds in the status bar
@@ -303,6 +359,8 @@ void registerWindowsSettingsHandler()
         if (strcmp(name, "Windows") == 0) return (void*)g_windows;
         if (strcmp(name, "MainWindow") == 0) return (void*)&g_iniMainWindow;
         if (strcmp(name, "Controller") == 0) return (void*)g_buttons;
+        if (strcmp(name, "RecentGames") == 0) return (void*)&g_recentGames;
+        if (strcmp(name, "Video") == 0) return (void*)&g_aspectMode;
         return nullptr;
     };
     handler.ReadLineFn = [](ImGuiContext*, ImGuiSettingsHandler*, void* entry, const char* line)
@@ -328,6 +386,22 @@ void registerWindowsSettingsHandler()
             else if (sscanf_s(line, "Maximized=%d", &v) == 1) g_iniMainWindow.maximized = (v != 0);
             g_iniMainWindow.valid = (g_iniMainWindow.w > 0) && (g_iniMainWindow.h > 0);
         }
+        else if (entry == (void*)&g_aspectMode)
+        {
+            int v = 0;
+            if ((sscanf_s(line, "AspectRatio=%d", &v) == 1) && (v >= ASPECT_SQUARE) && (v <= ASPECT_4_3)) g_aspectMode = v;
+        }
+        else if (entry == (void*)&g_recentGames)
+        {
+            // Game=path, or Game=archive path|entry in the archive (a Windows path has no '|')
+            if ((strncmp(line, "Game=", 5) == 0) && (g_recentGames.size() < g_maxRecentGames))
+            {
+                const std::string value = line + 5;
+                const size_t bar = value.find('|');
+                if (bar == std::string::npos) g_recentGames.push_back({ value, "" });
+                else g_recentGames.push_back({ value.substr(0, bar), value.substr(bar + 1) });
+            }
+        }
         else if (entry == (void*)g_buttons)
         {
             // Button=KeyName; unknown names keep the default key
@@ -348,6 +422,16 @@ void registerWindowsSettingsHandler()
         for (auto& w : g_windows)
         {
             buf->appendf("%s=%d\n", w.iniKey, w.visible ? 1 : 0);
+        }
+        buf->append("\n");
+
+        buf->appendf("[%s][Video]\nAspectRatio=%d\n\n", h->TypeName, g_aspectMode);
+
+        buf->appendf("[%s][RecentGames]\n", h->TypeName);
+        for (auto& g : g_recentGames)
+        {
+            if (g.archiveEntry.empty()) buf->appendf("Game=%s\n", g.romName.c_str());
+            else buf->appendf("Game=%s|%s\n", g.romName.c_str(), g.archiveEntry.c_str());
         }
         buf->append("\n");
 
@@ -948,7 +1032,7 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
     ImGui::SetMouseCursor(ImGuiMouseCursor_None);
 
     // biggest size that fits the screen keeping the SNES aspect ratio, centered
-    const float srcW = (float)image_width * 2, srcH = (float)image_height * 2;
+    const float srcH = (float)image_height * 2, srcW = srcH / displayAspectRatio(image_width, image_height);
     const float scale = (std::min)(viewport->Size.x / srcW, viewport->Size.y / srcH);
     const ImVec2 size(srcW * scale, srcH * scale);
     ImGui::SetCursorPos(ImVec2((viewport->Size.x - size.x) * 0.5f, (viewport->Size.y - size.y) * 0.5f));
@@ -985,7 +1069,21 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
     }
 
     // pause indicator, center
-    if (g_paused)
+    // (in frame step mode a small indicator, top left, so the frame stays visible)
+    if (g_paused && g_frameStepMode)
+    {
+        char text[64];
+        sprintf_s(text, "FRAME STEP %llu  (F6 next, P resume)", g_emuFrames);
+        ImFont* font = ImGui::GetFont();
+        const float fontSize = (std::max)(ImGui::GetFontSize(), viewport->Size.y / 40.0f);
+        const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+        const float margin = fontSize * 0.5f;
+        const ImVec2 pos(viewport->Pos.x + margin, viewport->Pos.y + margin);
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+        drawList->AddRectFilled(ImVec2(pos.x - margin * 0.5f, pos.y - margin * 0.25f), ImVec2(pos.x + textSize.x + margin * 0.5f, pos.y + textSize.y + margin * 0.25f), IM_COL32(0, 0, 0, 140), 4.0f);
+        drawList->AddText(font, fontSize, pos, IM_COL32(255, 204, 0, 255), text);
+    }
+    else if (g_paused)
     {
         const char* text = "PAUSED";
         ImFont* font = ImGui::GetFont();
@@ -1030,6 +1128,7 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
     }
 }
 
+
 struct tvWindowAspect
 {
     float videoRatio = 224.0f / 256.0f; // height / width of the emulated video
@@ -1067,7 +1166,7 @@ void displaySNESScreenWindow(GLuint renderTextureHires, int image_width, int ima
     // the constraint is applied every frame, so it also fits the window at startup and when the video
     // changes lines (224/239 with overscan)
     static tvWindowAspect aspect;
-    aspect.videoRatio = (float)image_height / (float)image_width;
+    aspect.videoRatio = displayAspectRatio(image_width, image_height);
     aspect.titleBarHeight = ImGui::GetFrameHeight();
     aspect.heightDrives = false;
     if (ImGuiWindow* tvWindow = ImGui::FindWindowByName("SNES TV Output"))
@@ -1077,8 +1176,8 @@ void displaySNESScreenWindow(GLuint renderTextureHires, int image_width, int ima
             ((active == ImGui::GetWindowResizeBorderID(tvWindow, ImGuiDir_Up)) || (active == ImGui::GetWindowResizeBorderID(tvWindow, ImGuiDir_Down)));
     }
 
-    ImGui::SetNextWindowSize(ImVec2((float)image_width * 2, (float)image_height * 2 + aspect.titleBarHeight), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSizeConstraints(ImVec2((float)image_width, (float)image_height + aspect.titleBarHeight), ImVec2(FLT_MAX, FLT_MAX), keepTVWindowAspect, &aspect);
+    ImGui::SetNextWindowSize(ImVec2((float)image_height * 2 / aspect.videoRatio, (float)image_height * 2 + aspect.titleBarHeight), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2((float)image_height / aspect.videoRatio, (float)image_height + aspect.titleBarHeight), ImVec2(FLT_MAX, FLT_MAX), keepTVWindowAspect, &aspect);
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("SNES TV Output", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -1423,7 +1522,14 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
         isInitialOpening = false;
     }
 
+    // opaque background: the game behind it would make the file list hard to read. The browser is a modal popup,
+    // drawn with the popup background color (the window one if it is opened as a normal window)
+    ImVec4 opaqueBg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+    opaqueBg.w = 1.0f;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, opaqueBg);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, opaqueBg);
     fileDialog.Display();
+    ImGui::PopStyleColor(2);
 
     bool loadRequested = false;
     std::string romName, archiveEntry;
@@ -1432,6 +1538,29 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
         romName = fileDialog.GetSelected().string();
         archiveEntry = fileDialog.GetSelectedArchiveEntry();
         loadRequested = true;
+    }
+    else if (g_recentGameRequested >= 0)
+    {
+        // File > Recent games: a file that is not there anymore is taken off the list
+        const int index = g_recentGameRequested;
+        g_recentGameRequested = -1;
+        if (index < (int)g_recentGames.size())
+        {
+            const recentGame game = g_recentGames[index];
+            std::error_code ec;
+            if (std::filesystem::exists(game.romName, ec))
+            {
+                romName = game.romName;
+                archiveEntry = game.archiveEntry;
+                loadRequested = true;
+            }
+            else
+            {
+                g_recentGames.erase(g_recentGames.begin() + index);
+                ImGui::MarkIniSettingsDirty();
+                setStatusMsg("File not found: " + game.romName);
+            }
+        }
     }
     else if (g_resetRequested)
     {
@@ -1480,6 +1609,8 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
             g_romBaseName = std::filesystem::path(romName).stem().string();
             g_lastRomName = romName;
             g_lastArchiveEntry = archiveEntry;
+            addRecentGame(romName, archiveEntry);
+            ImGui::MarkIniSettingsDirty();
             emustatus = 1;
 
             // window title: the file name of the ROM (of the archive entry, for a ROM inside an archive)
@@ -1491,13 +1622,25 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
             g_paused = false;
             showStateSlots(-1);
 
+            g_romInfo.fileName = std::filesystem::path(romName).filename().u8string() + (archiveEntry.empty() ? "" : " [" + archiveEntry + "]");
+            g_romInfo.header = theRomLoader.getHeaderInfo();
+            g_romInfo.isHiRom = isHiRom;
+            g_romInfo.standard = snesStandard;
+            g_romInfo.coprocessor = theRomLoader.getCoprocessor();
+            g_romInfo.coprocessorSupported = theRomLoader.isCoprocessorSupported();
+
             // games with a coprocessor surFami doesn't emulate (or whose firmware is missing) won't work: say why
             if (!theRomLoader.isCoprocessorSupported())
             {
                 const std::string chip = theRomLoader.getCoprocessor();
-                setStatusMsg((chip == "DSP-1")
-                    ? "This game needs the DSP-1 firmware: put dsp1b.rom in the roms folder"
-                    : "This game uses the " + chip + " coprocessor, not supported by surFami");
+                if (chip == "DSP-1")
+                {
+                    // the firmware is missing: the game can't run, say so before anything else
+                    g_errorMessage = "This game uses the DSP-1 coprocessor, whose firmware is missing.\n\n"
+                        "Put dsp1b.rom (8192 bytes) in the roms folder, then load the game again.";
+                    g_paused = true;
+                }
+                else setStatusMsg("This game uses the " + chip + " coprocessor, not supported by surFami");
             }
         }
         else
@@ -1579,6 +1722,7 @@ static const char* reservedKeyUse(ImGuiKey k)
     switch (k)
     {
         case ImGuiKey_P: return "pause";
+        case ImGuiKey_F6: return "frame step";
         case ImGuiKey_F1: case ImGuiKey_F2: case ImGuiKey_F3: case ImGuiKey_F4: return "save states";
         case ImGuiKey_F9: return "fps counter";
         case ImGuiKey_F11: return "fullscreen";
@@ -1591,6 +1735,130 @@ static const char* reservedKeyUse(ImGuiKey k)
 
 static bool g_showControllerWindow = false;
 static bool g_showRomTestsEditor = false;
+static bool g_showRomInfoWindow = false;
+
+
+static const char* countryName(unsigned char code)
+{
+    static const char* names[] = { "Japan", "USA/Canada", "Europe", "Scandinavia", "Finland", "Denmark", "France", "Holland",
+        "Spain", "Germany", "Italy", "China/Hong Kong", "Indonesia", "South Korea", "Common", "Canada", "Brazil", "Australia" };
+    return (code < sizeof(names) / sizeof(names[0])) ? names[code] : "unknown";
+}
+
+// File > ROM info window
+static void displayRomInfoWindow()
+{
+    ImGui::SetNextWindowBgAlpha(1.0f);
+    if (!ImGui::Begin("ROM info", &g_showRomInfoWindow, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse))
+    {
+        ImGui::End();
+        return;
+    }
+    if (g_romBaseName.empty())
+    {
+        ImGui::TextUnformatted("No ROM loaded.");
+        ImGui::End();
+        return;
+    }
+
+    const romHeaderInfo& h = g_romInfo.header;
+    auto row = [](const char* name, const std::string& value)
+    {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("%s", name);
+        ImGui::TableSetColumnIndex(1); ImGui::TextUnformatted(value.c_str());
+    };
+    auto hex = [](unsigned int v, int digits)
+    {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "$%0*X", digits, v);
+        return std::string(buf);
+    };
+    auto kb = [](size_t bytes)
+    {
+        return (bytes >= 1024 * 1024) && ((bytes % (1024 * 1024)) == 0) ? std::to_string(bytes / (1024 * 1024)) + " MB" : std::to_string(bytes / 1024) + " KB";
+    };
+
+    if (ImGui::BeginTable("rominfo", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg))
+    {
+        row("File", g_romInfo.fileName);
+        if (h.valid)
+        {
+            row("Title", h.title);
+            row("Mapping", std::string(g_romInfo.isHiRom ? "HiROM" : "LoROM") + ((h.mapMode & 0x10) ? ", FastROM" : ", SlowROM") + " (map mode " + hex(h.mapMode, 2) + ")");
+            row("Header at", hex(h.headerAddress, 4));
+            row("Region", std::string(countryName(h.country)) + " (" + hex(h.country, 2) + "), " + (g_romInfo.standard ? "PAL 50Hz" : "NTSC 60Hz"));
+            row("Version", "1." + std::to_string(h.version));
+            row("Developer", hex(h.developer, 2));
+            row("ROM size", kb(h.romBytes) + ((h.romSizeCode < 16) ? " (header: " + kb((size_t)1024 << h.romSizeCode) + ")" : ""));
+            row("SRAM size", (h.sramSizeCode == 0) ? std::string("none") : ((h.sramSizeCode < 16) ? kb((size_t)1024 << h.sramSizeCode) : hex(h.sramSizeCode, 2)));
+            row("Chipset", hex(h.chipset, 2));
+            row("Coprocessor", g_romInfo.coprocessor.empty() ? std::string("none") : g_romInfo.coprocessor + (g_romInfo.coprocessorSupported ? "" : " (not supported)"));
+
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0); ImGui::TextDisabled("Checksum");
+            ImGui::TableSetColumnIndex(1);
+            const bool complementOk = ((h.checksum ^ h.complement) == 0xffff);
+            const bool checksumOk = (h.checksum == h.computedChecksum);
+            ImGui::Text("%s (complement %s)", hex(h.checksum, 4).c_str(), hex(h.complement, 4).c_str());
+            ImGui::SameLine();
+            if (checksumOk && complementOk) ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "OK");
+            else ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "computed %s: the ROM may be a bad dump or modified", hex(h.computedChecksum, 4).c_str());
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
+// Help > Keyboard shortcuts: the emulator's hotkeys
+static bool g_showHotkeysWindow = false;
+static void displayHotkeysWindow()
+{
+    ImGui::SetNextWindowBgAlpha(1.0f);
+    if (!ImGui::Begin("Keyboard shortcuts", &g_showHotkeysWindow, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse))
+    {
+        ImGui::End();
+        return;
+    }
+
+    auto table = [](const char* id, const char* const (*rows)[2], int count)
+    {
+        if (ImGui::BeginTable(id, 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV))
+        {
+            ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed, 150.0f);
+            ImGui::TableSetupColumn("action", ImGuiTableColumnFlags_WidthFixed, 300.0f);
+            for (int i = 0;i < count;i++)
+            {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.4f, 1.0f), "%s", rows[i][0]);
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(rows[i][1]);
+            }
+            ImGui::EndTable();
+        }
+    };
+
+    static const char* const emulator[][2] = {
+        { "P", "Pause / resume" },
+        { "F6", "Frame step: pause, then one frame per press" },
+        { "\\ (hold)", "Run at full speed (no throttle)" },
+        { "F1 - F4", "Load state from slot 1-4" },
+        { "Shift + F1 - F4", "Save state to slot 1-4" },
+        { "F9", "Show/hide the fps counter in fullscreen" },
+        { "F11", "Fullscreen on/off" },
+        { "Esc", "Exit fullscreen" },
+    };
+    static const char* const debug[][2] = {
+        { "1 - 4", "BG layer 1-4 on/off (game window focused)" },
+        { "S", "Step one CPU instruction" },
+    };
+
+    ImGui::SeparatorText("Emulator");
+    table("emu", emulator, IM_ARRAYSIZE(emulator));
+    ImGui::SeparatorText("Debug");
+    table("dbg", debug, IM_ARRAYSIZE(debug));
+
+    ImGui::End();
+}
 static romTestsEditor g_romTestsEditor;
 
 // Settings > Controller: the SNES joypad picture with the key of every button. Clicking a button waits for a key
@@ -1715,6 +1983,25 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
         if (ImGui::BeginMenu("File"))
         {
             if (ImGui::MenuItem("Load rom!")) fileDialog.Open();
+            if (ImGui::BeginMenu("Recent games", !g_recentGames.empty()))
+            {
+                for (int i = 0;i < (int)g_recentGames.size();i++)
+                {
+                    // the file name (of the entry, for a ROM inside an archive); the full path in the tooltip
+                    const recentGame& g = g_recentGames[i];
+                    const std::string label = std::to_string(i + 1) + "  " +
+                        std::filesystem::path(g.archiveEntry.empty() ? g.romName : g.archiveEntry).filename().u8string() + "##recent" + std::to_string(i);
+                    if (ImGui::MenuItem(label.c_str())) g_recentGameRequested = i;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", (g.romName + (g.archiveEntry.empty() ? "" : " [" + g.archiveEntry + "]")).c_str());
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Clear list"))
+                {
+                    g_recentGames.clear();
+                    ImGui::MarkIniSettingsDirty();
+                }
+                ImGui::EndMenu();
+            }
             const bool romLoaded = !g_romBaseName.empty();
             // the reset powers the machine on again: what wasn't saved is lost, so it is confirmed first
             if (ImGui::MenuItem("Reset", nullptr, false, romLoaded)) openResetConfirm = true;
@@ -1738,12 +2025,8 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
                 ImGui::EndMenu();
             }
             ImGui::Separator();
-            if (ImGui::MenuItem("Start 65816 test", nullptr, false, false)) runCpuTests(theDebugger5a22);
-            if (ImGui::MenuItem("Start SPC700 test", nullptr, false, false)) runSpcTests(theDebuggerSPC);
-            ImGui::Separator();
+            if (ImGui::MenuItem("ROM info...", nullptr, false, romLoaded)) g_showRomInfoWindow = true;
             if (ImGui::MenuItem("Save Image")) saveScreenshot(thePPU);
-            ImGui::Separator();
-            if (ImGui::MenuItem("Edit ROM tests...")) g_showRomTestsEditor = true;
             ImGui::Separator();
             if (ImGui::MenuItem("Exit")) ::PostMessage(g_hWnd, WM_CLOSE, 0, 0);
             ImGui::EndMenu();
@@ -1758,10 +2041,29 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
 
             ImGui::MenuItem("No throttle", "hold \\", &g_noThrottleChecked);
             ImGui::MenuItem("Pause", "P", &g_paused, !g_romBaseName.empty());
+            if (ImGui::MenuItem("Frame step", "F6", false, !g_romBaseName.empty()))
+            {
+                if (g_paused && g_frameStepMode) g_frameStepRequests++;
+                g_paused = true;
+                g_frameStepMode = true;
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Controller...")) g_showControllerWindow = true;
 
             ImGui::Separator();
+            if (ImGui::BeginMenu("Aspect ratio"))
+            {
+                const char* names[] = { "Square pixels", "TV (8:7 NTSC, 1.39 PAL)", "4:3" };
+                for (int m = ASPECT_SQUARE;m <= ASPECT_4_3;m++)
+                {
+                    if (ImGui::MenuItem(names[m], nullptr, g_aspectMode == m))
+                    {
+                        g_aspectMode = m;
+                        ImGui::MarkIniSettingsDirty();
+                    }
+                }
+                ImGui::EndMenu();
+            }
             if (ImGui::MenuItem("Fullscreen", "F11")) setFullscreen(true);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("F11 toggles fullscreen, Esc exits\nF9 shows/hides the fps counter");
             ImGui::EndMenu();
@@ -1776,8 +2078,20 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
             ImGui::EndMenu();
         }
 
-        if (ImGui::BeginMenu("About"))
+        // development tools
+        if (ImGui::BeginMenu("Debug"))
         {
+            if (ImGui::MenuItem("Start 65816 test", nullptr, false, false)) runCpuTests(theDebugger5a22);
+            if (ImGui::MenuItem("Start SPC700 test", nullptr, false, false)) runSpcTests(theDebuggerSPC);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Edit ROM tests...")) g_showRomTestsEditor = true;
+            ImGui::EndMenu();
+        }
+
+        if (ImGui::BeginMenu("Help"))
+        {
+            if (ImGui::MenuItem("Keyboard shortcuts...")) g_showHotkeysWindow = true;
+            ImGui::Separator();
             if (ImGui::MenuItem("About surFami...")) openAbout = true;
             ImGui::EndMenu();
         }
@@ -1799,6 +2113,21 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
         // "No" is the default: Enter or Escape don't reset by mistake
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         if (ImGui::Button("No", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    if (!g_errorMessage.empty() && !ImGui::IsPopupOpen("Error")) ImGui::OpenPopup("Error");
+    ImGui::SetNextWindowBgAlpha(1.0f);
+    if (ImGui::BeginPopupModal("Error", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        ImGui::TextUnformatted(g_errorMessage.c_str());
+        ImGui::Spacing();
+        if (ImGui::Button("OK", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+        {
+            g_errorMessage.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SetItemDefaultFocus();
         ImGui::EndPopup();
     }
 
@@ -1841,6 +2170,10 @@ void displayStatusBar()
             if (isStatusMsgVisible())
             {
                 ImGui::Text("%s", g_statusMsg.c_str());
+            }
+            else if (g_paused && g_frameStepMode)
+            {
+                ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.0f, 1.0f), "Frame step (F6 next frame, P to resume)");
             }
             else if (g_paused)
             {
@@ -1897,6 +2230,8 @@ void handleStateRequests(cpu5a22& theCPU, mmu& theMMU, ppu& thePPU, apu& theAPU,
         if (loadStateFromFile(fileName, theCPU, theMMU, thePPU, theAPU, totCPUCycles, errorMsg))
         {
             theAudioSys.flush();
+            g_emuFrames = 0; // the frame counter restarts from the loaded state
+            g_frameRunner.stateLoaded();
             setStatusMsg("State loaded from slot " + std::to_string(g_loadStateSlot));
             showStateSlots(g_loadStateSlot);
         }
@@ -2108,6 +2443,20 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             g_paused = !g_paused;
         }
 
+        // F6: the first press pauses in frame step mode, each further press emulates one frame (held: repeats).
+        // P (or Settings > Pause) resumes the normal run
+        if (ImGui::IsKeyPressed(ImGuiKey_F6, true) && !ImGui::GetIO().WantTextInput && !g_romBaseName.empty())
+        {
+            if (!g_paused) g_paused = true;
+            else if (g_frameStepMode) g_frameStepRequests++;
+            g_frameStepMode = true;
+        }
+        if (!g_paused)
+        {
+            g_frameStepMode = false;
+            g_frameStepRequests = 0;
+        }
+
         // F1-F4 load a state, Shift+F1-F4 save it
         for (int slot = 1;slot <= g_numStateSlots;slot++)
         {
@@ -2142,6 +2491,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             if (g_windows[WND_PALETTE].visible) displayPaletteWindow(thePPU);
             if (g_windows[WND_LOG].visible) displayLogWindow();
             if (g_showControllerWindow) displayControllerWindow();
+            if (g_showRomInfoWindow) displayRomInfoWindow();
+            if (g_showHotkeysWindow) displayHotkeysWindow();
             g_romTestsEditor.draw(g_showRomTestsEditor);
             //displayVRAMViewerWindow(vramRenderTexture, thePPU.getVRAMViewerXsize(), thePPU.getVRAMViewerYsize(), thePPU.getVRAMViewerBitmap(),thePPU);
         }
@@ -2221,6 +2572,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,PSTR lpCmdLine, 
             {
                 emustatus = 0;
             }
+            else g_emuFrames++;
+        }
+
+        // frame step: one frame per F6 press, at most one per loop (so each stepped frame is shown)
+        if ((emustatus == 1) && g_paused && g_frameStepMode && (g_frameStepRequests > 0))
+        {
+            g_frameStepRequests = 0;
+            if (!g_frameRunner.runFrame(theCPU, theMMU, thePPU, theAPU, theAudioSys, totCPUCycles)) emustatus = 0;
             else g_emuFrames++;
         }
 

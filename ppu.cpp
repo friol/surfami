@@ -566,11 +566,9 @@ void ppu::writeRegister(int reg, unsigned char val)
 			vramAddressUpper = (nextAddr >> 8) & 0xff;
 		}
 
-		/*if ((scanline != 0) && (scanline <= vblankStartScanline))
-		{
-			bool noWrites = true;
-			return;
-		}*/
+		// while the PPU draws the picture (not in vblank, no forced blank) the VRAM can't be written: the write is lost,
+		// the address is incremented anyway. Hook relies on it: some of its VRAM writes come after the vblank
+		if (((iniDisp & 0x80) == 0) && !isVBlankActive()) return;
 
 		if (reg == 0x2118)
 		{
