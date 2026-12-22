@@ -52,7 +52,7 @@ void ppu::powerOn()
 	bgTileBaseAddress = 0;
 	mainScreenDesignation = 0;
 	subScreenDesignation = 0;
-	iniDisp = 0;
+	iniDisp = 0x80;	// forced blank at power on: the VRAM/CGRAM/OAM can be written until a game turns the display on (Niether Portal fills its mode 7 characters without ever writing $2100)
 	obSel = 0;
 	screenDisabled = 0;
 	cgwSel = 0;
@@ -96,6 +96,7 @@ void ppu::powerOn()
 	visibleLines = 224;
 	internalCyclesCounter = 0;
 	hdmaStartedForThisLine = false;
+	lineRenderedForThisLine = false;
 	writeBreakpoint = false;
 	opvctFlipFlop = false;
 	openBus = 0;
@@ -321,13 +322,8 @@ void ppu::writeOAM(unsigned char val)
 	}
 	if (address & 0x0200)
 	{
-		if (address >= 0x220)
-		{
-			// TODO: why does this happen?
-			return;
-		}
-
-		OAM[address] = val;
+		// the high table is 32 bytes, mirrored in 220-3FF (the 2.68 MHz Demo writes it at the word address 110)
+		OAM[0x200 | (address & 0x1f)] = val;
 	}
 	else if (latch_bit == 1)
 	{
@@ -1286,7 +1282,12 @@ void ppu::renderBGScanline(int bgnum, int bpp, int scanlinenum)
 			}
 		}
 
-		int realx = x + (xscroll / tileDim);
+		// mode 5 (hi-res): the tiles are always 16 hi-res pixels wide (8 scroll units, 16 tall or not), and the scroll counts
+		// in units of 2 hi-res pixels (Rotten Row - Besides: BG2 at 236 was drawn 4 pixels off BG1)
+		const bool hires5 = (bgMode & 0x07) == 0x05;
+		const int tileW = hires5 ? 8 : tileDim;
+		const int fineX = hires5 ? ((xscroll % tileW) * 2) : (xscroll % tileDim);
+		int realx = x + (xscroll / tileW);
 
 		int anderx = 0x3f; 
 		if ((bgSize == 0) || (bgSize == 2)) anderx = 0x1f;
@@ -1298,20 +1299,25 @@ void ppu::renderBGScanline(int bgnum, int bpp, int scanlinenum)
 		const int xflip = (vramWord >> 14) & 0x01;
 		const int yflip = (vramWord >> 15) & 0x01;
 
-		if (tileDim == 8)
+		if (hires5)
 		{
-			if ((bgMode & 0x07) == 0x05)
+			// hi-res: a tile is 16 pixels wide, tile N on the left and N+1 on the right (swapped when flipped);
+			// 16 tall tiles take N+16/N+17 for the lower half (swapped when V-flipped)
+			int halfTile = tileNum;
+			if (tileDim == 16)
 			{
-				// hi-res: a 8x8 tile is 16 pixels wide, tile N on the left and N+1 on the right (swapped when flipped)
-				const int leftTile = xflip ? ((tileNum + 1) & 0x3ff) : tileNum;
-				const int rightTile = xflip ? tileNum : ((tileNum + 1) & 0x3ff);
-				renderTileScanline(bpp, (x * 16) - (xscroll % tileDim), yscroll, leftTile, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-				renderTileScanline(bpp, ((x * 16) + 8) - (xscroll % tileDim), yscroll, rightTile, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
+				bool lowerHalf = ((yscroll + scanlinenum) % tileDim) >= 8;
+				if (yflip) lowerHalf = !lowerHalf;
+				halfTile = (tileNum + (lowerHalf ? 16 : 0)) & 0x3ff;
 			}
-			else
-			{
-				renderTileScanline(bpp, (x * 8) - (xscroll % tileDim), yscroll, tileNum, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
-			}
+			const int leftTile = xflip ? ((halfTile + 1) & 0x3ff) : halfTile;
+			const int rightTile = xflip ? halfTile : ((halfTile + 1) & 0x3ff);
+			renderTileScanline(bpp, (x * 16) - fineX, yscroll, leftTile, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
+			renderTileScanline(bpp, ((x * 16) + 8) - fineX, yscroll, rightTile, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
+		}
+		else if (tileDim == 8)
+		{
+			renderTileScanline(bpp, (x * 8) - fineX, yscroll, tileNum, palId, bgnum, xflip, yflip, scanlinenum, bgPri);
 		}
 		else
 		{
@@ -2126,13 +2132,18 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 		if (scanline < vblankStartScanline) theMMU.executeHDMA();
 	}
 
+	// the lines 1-224 (1-239 with overscan) are shown as the rows 0-223 (0-238) of the picture
+	if ((internalCyclesCounter >= lineRenderPos) && !lineRenderedForThisLine && (internalCyclesCounter < cyclesPerScanline))
+	{
+		lineRenderedForThisLine = true;
+		if ((scanline >= 1) && (scanline < vblankStartScanline)) renderScanline(scanline - 1);
+	}
+
 	if (internalCyclesCounter >= cyclesPerScanline)
 	{
-		// the lines 1-224 (1-239 with overscan) are shown as the rows 0-223 (0-238) of the picture. The PPU draws a line
-		// from about H=22: the CPU writes of the line before end up in it, so the row N is rendered at the end of the line N
-		if (scanline < vblankStartScanline - 1) renderScanline(scanline);
 		scanline += 1;
 		hdmaStartedForThisLine = false;
+		lineRenderedForThisLine = false;
 		internalCyclesCounter %= cyclesPerScanline;
 
 		// overscan (SETINI bit 2) is checked at the end of line 224: the vblank starts at line 225 or 240

@@ -249,7 +249,7 @@ int main(int argc, char** argv)
 	bool isHiRom = false;
 	int standard = 0;
 	romLoader rl;
-	if (rl.loadRom(romName, theMMU, log, isHiRom, standard, archiveEntry) != 0) { printf("cannot load %s\n", romName.c_str()); return 2; }
+	if (rl.loadRom(romName, theMMU, log, isHiRom, standard, archiveEntry) != 0) { printf("cannot load %s: %s\n", romName.c_str(), rl.getLastError().c_str()); return 2; }
 	theMMU.setStandard(standard);
 	theMMU.setHiRom(isHiRom);
 	audioSystem::setVideoStandard(standard);

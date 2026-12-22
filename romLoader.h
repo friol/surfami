@@ -37,6 +37,8 @@ private:
 
 	std::string coprocessor;   // name of the cartridge coprocessor, empty if none
 	bool coprocessorSupported = true;
+	std::string lastError;      // why loadRom failed, for the user
+	std::vector<unsigned char> fileStart;   // the first bytes of the file, before the copier header is removed
 
 public:
 
@@ -45,6 +47,8 @@ public:
 	// after loadRom: the coprocessor of the cartridge ("" if none) and whether surFami emulates it
 	const std::string& getCoprocessor() const { return coprocessor; }
 	bool isCoprocessorSupported() const { return coprocessorSupported; }
+	// after loadRom failed: why
+	const std::string& getLastError() const { return lastError; }
 	const romHeaderInfo& getHeaderInfo() const { return headerInfo; }
 	// archiveEntry: file to load when romPath is a .zip/.7z archive (empty = first ROM found)
 	int loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>& loadLog, bool& isHirom, int& videoStandard,const std::string& archiveEntry="");

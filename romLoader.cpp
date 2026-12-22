@@ -18,10 +18,12 @@ std::vector<unsigned char> romLoader::readFile(std::string& filename,const std::
 		if (!readRomFromArchive(filename, archiveEntry, vec, entryName, errorMsg))
 		{
 			loadLog.push_back("Archive error: " + errorMsg);
+			lastError = "Cannot read the archive: " + errorMsg;
 			error = 1;
 			return vec;
 		}
 		loadLog.push_back("Reading [" + entryName + "] from archive");
+		fileStart.assign(vec.begin(), vec.begin() + (std::min)(vec.size(), (size_t)8));
 
 		// skip the 512 bytes copier header, if present
 		if (((vec.size() % 1024) != 0) && (vec.size() > 512))
@@ -34,6 +36,7 @@ std::vector<unsigned char> romLoader::readFile(std::string& filename,const std::
 	std::ifstream file(filename, std::ios::binary);
 	if (!file)
 	{
+		lastError = "Cannot open the file.";
 		error = 1;
 		return vec;
 	}
@@ -44,7 +47,14 @@ std::vector<unsigned char> romLoader::readFile(std::string& filename,const std::
 	file.seekg(0, std::ios::end);
 	fileSize = file.tellg();
 
-	if ((fileSize%1024)!=0)
+	fileStart.resize(8);
+	file.seekg(0, std::ios::beg);
+	file.read((char*)fileStart.data(), 8);
+	fileStart.resize((size_t)file.gcount());
+	file.clear();
+
+	// the 512 bytes copier header is there only when the file is larger than it (an empty or tiny file is checked by loadRom)
+	if (((fileSize%1024)!=0) && (fileSize > 512))
 	//if (strstr(filename.c_str(), ".smc"))
 	{
 		file.seekg(512, std::ios::beg);
@@ -246,7 +256,9 @@ void romLoader::checkRomType(std::vector<unsigned char>* romContents, bool& isHi
 
 	// SRAM size
 	unsigned char sramSize = (*romContents)[0xffd8 + romAdder];
-	int iSRAMsize = (1 << sramSize)*1024;
+	// valid codes are small (1 = 2KB ... 7 = 128KB): a bigger value is not a size (e.g. a 256 byte intro whose header bytes
+	// are code, $A5): shifting by it would be undefined (on x86 it gave 32KB)
+	int iSRAMsize = (sramSize <= 7) ? (1 << sramSize) * 1024 : 0;
 	loadLog.push_back("SRAM size:" + std::to_string(iSRAMsize));
 
 	if (iSRAMsize > (1024 * 32)) iSRAMsize = 0;
@@ -319,6 +331,31 @@ void romLoader::readHeaderInfo(const std::vector<unsigned char>& romContents, bo
 	headerInfo.computedChecksum = (unsigned short int)sum;
 }
 
+// whether a file can be a SNES ROM. Many real ROMs (test cartridges, homebrew, demos, unlicensed games)
+// have an empty or made up header, so the only check on the contents is what every ROM needs to start: a reset vector
+// in ROM (8000-FFFF) at the end of the LoROM, HiROM or ExHiROM header. Files of other kinds (programs, archives renamed
+// .smc) are recognized from their first bytes, to say what they are
+static bool looksLikeSnesRom(const std::vector<unsigned char>& r, const std::vector<unsigned char>& fileStart, std::string& reason)
+{
+	auto startsWith = [&](const char* sig, size_t len) { return (fileStart.size() >= len) && (memcmp(fileStart.data(), sig, len) == 0); };
+	if (startsWith("MZ", 2) || startsWith("\x7f" "ELF", 4)) { reason = "The file is a program, not a SNES ROM."; return false; }
+	if (startsWith("PK\x03\x04", 4) || startsWith("7z\xbc\xaf\x27\x1c", 6) || startsWith("Rar!", 4))
+	{
+		reason = "The file is an archive, not a SNES ROM: rename it to .zip or .7z to load the ROM inside it.";
+		return false;
+	}
+
+	// the smallest cartridges are 32 KB (the header is in the last bytes of the first 32 KB), the largest (ExHiROM) 8 MB
+	if (r.empty()) { reason = "The file is empty (0 bytes)."; return false; }
+	if (r.size() < 0x8000) { reason = "The file is too small to be a SNES ROM (" + std::to_string(r.size()) + " bytes, at least 32 KB are needed)."; return false; }
+	if (r.size() > 0x800000) { reason = "The file is too large to be a SNES ROM (" + std::to_string(r.size() / 1024) + " KB, at most 8 MB)."; return false; }
+
+	auto resetInRom = [&](size_t base) { return (base + 0x40 <= r.size()) && ((r[base + 0x3d] & 0x80) != 0); };
+	if (resetInRom(0x7fc0) || resetInRom(0xffc0) || resetInRom(0x40ffc0)) return true;
+	reason = "The file doesn't look like a SNES ROM: its reset vector doesn't point to ROM.";
+	return false;
+}
+
 int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>& loadLog,bool& isHirom,int& videoStandard,const std::string& archiveEntry)
 {
 	std::vector<unsigned char> romContents;
@@ -329,7 +366,16 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 	romContents = readFile(romPath,archiveEntry,error,loadLog);
 	if (error != 0)
 	{
-		loadLog.push_back("Error loading rom.");
+		if (lastError.empty()) lastError = "Cannot read the file.";
+		loadLog.push_back("Error loading rom: " + lastError);
+		return 1;
+	}
+
+	// what can't be a SNES ROM
+	looksLikeSnesRom(romContents, fileStart, lastError);
+	if (!lastError.empty())
+	{
+		loadLog.push_back("Error loading rom: " + lastError);
 		return 1;
 	}
 

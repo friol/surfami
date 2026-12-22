@@ -33,6 +33,10 @@ void mmu::powerOn()
 {
 	memset(snesRAM, 0, 0x1000000);
 	fillPowerOnRandom(snesRAM + 0x7e0000, 0x20000);
+	// the DMA registers are $FF at power on: a channel enabled without being set up transfers from the B bus $21FF
+	// to the A bus (no effect). E.g. hello.sfc enables HDMA channel 2 without setting it: with zeros it would write
+	// WRAM bytes to $2100 (INIDISP), blanking part of the picture
+	memset(snesRAM + 0x4300, 0xff, 0x80);
 
 	nmiFlag = false;
 	nmiFlagReadEarly = false;
@@ -474,21 +478,21 @@ void mmu::resetHDMA(bool midFrame)
 		if (HDMAS[dma_id].enabled)
 		{
 			HDMAS[dma_id].aaddress = (snesRAM[0x4304 + (dma_id * 0x10)] << 16) | (snesRAM[0x4303 + (dma_id * 0x10)] << 8) | snesRAM[0x4302 + (dma_id * 0x10)];
-			HDMAS[dma_id].address = HDMAS[dma_id].aaddress;
+			HDMAS[dma_id].address = HDMAS[dma_id].aaddress & 0xffff;	// the table address is 16 bits, it wraps in its bank
 			HDMAS[dma_id].addressing_mode = (snesRAM[0x4300 + (dma_id * 0x10)] >> 6) & 1;
 			HDMAS[dma_id].dma_mode = snesRAM[0x4300 + (dma_id * 0x10)] & 0b111;
 			HDMAS[dma_id].indBank = snesRAM[0x4307 + (dma_id * 0x10)];
 			HDMAS[dma_id].bAdr = snesRAM[0x4301 + (dma_id * 0x10)];
 			HDMAS[dma_id].aBank = snesRAM[0x4304 + (dma_id * 0x10)];
 			HDMAS[dma_id].fromB = (snesRAM[0x4300 + (dma_id * 0x10)]) & 0x80;
-			HDMAS[dma_id].repCount = read8((HDMAS[dma_id].aBank << 16) | HDMAS[dma_id].address++);
+			HDMAS[dma_id].repCount = read8((HDMAS[dma_id].aBank << 16) | (HDMAS[dma_id].address++ & 0xffff));
 
 			if (HDMAS[dma_id].repCount == 0) HDMAS[dma_id].terminated = true;
 
 			if (HDMAS[dma_id].addressing_mode==1)
 			{
-				HDMAS[dma_id].size = read8((HDMAS[dma_id].aBank << 16) | HDMAS[dma_id].address++);
-				HDMAS[dma_id].size |= read8((HDMAS[dma_id].aBank << 16) | HDMAS[dma_id].address++) << 8;
+				HDMAS[dma_id].size = read8((HDMAS[dma_id].aBank << 16) | (HDMAS[dma_id].address++ & 0xffff));
+				HDMAS[dma_id].size |= read8((HDMAS[dma_id].aBank << 16) | (HDMAS[dma_id].address++ & 0xffff)) << 8;
 			}
 			
 			/*if (midFrame == false)*/ HDMAS[dma_id].doTransfer = true;
@@ -592,7 +596,7 @@ void mmu::executeHDMA()
 				//HDMAS[i].addressing_mode = (snesRAM[0x4300 + (i * 0x10)] >> 6) & 1;
 				//HDMAS[i].dma_mode = snesRAM[0x4300 + (i * 0x10)] & 0b111;
 				//HDMAS[i].indBank = snesRAM[0x4307 + (i * 0x10)];
-				//HDMAS[i].repCount = read8((HDMAS[dma_id].aBank << 16) | HDMAS[dma_id].address++);
+				//HDMAS[i].repCount = read8((HDMAS[dma_id].aBank << 16) | (HDMAS[dma_id].address++ & 0xffff));
 
 				// the hardware reads the transfer mode, direction and B bus address registers at every transfer,
 				// not only when the channel is set up: a game can change them during the frame.
@@ -630,7 +634,7 @@ void mmu::executeHDMA()
 			HDMAS[i].repCount--;
 			HDMAS[i].doTransfer = HDMAS[i].repCount & 0x80;
 
-			unsigned char newRepCount = read8((HDMAS[i].aBank << 16) | HDMAS[i].address);
+			unsigned char newRepCount = read8((HDMAS[i].aBank << 16) | (HDMAS[i].address & 0xffff));
 			if ((HDMAS[i].repCount & 0x7f) == 0) 
 			{
 				HDMAS[i].repCount = newRepCount;
@@ -643,9 +647,9 @@ void mmu::executeHDMA()
 					}
 					else 
 					{
-						HDMAS[i].size = read8((HDMAS[i].aBank << 16) | HDMAS[i].address++);
+						HDMAS[i].size = read8((HDMAS[i].aBank << 16) | (HDMAS[i].address++ & 0xffff));
 					}
-					HDMAS[i].size |= read8((HDMAS[i].aBank << 16) | HDMAS[i].address++) << 8;
+					HDMAS[i].size |= read8((HDMAS[i].aBank << 16) | (HDMAS[i].address++ & 0xffff)) << 8;
 				}
 				if (HDMAS[i].repCount == 0) HDMAS[i].terminated = true;
 				HDMAS[i].doTransfer = true;

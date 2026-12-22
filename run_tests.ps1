@@ -12,7 +12,8 @@
     .\run_tests.ps1 --full               also runs the "full" tests (every other ROM in the ROM directory; -Full works too)
     -Jobs n                              tests run in parallel (default: number of processors)
 
-    Results: tests\results\<test>, report: tests\report.html (screenshots side by side for the differences).
+    Results: tests\results\<test>, report: tests\report.html (screenshots side by side for the differences; click one
+    to enlarge it). The screenshots are kept as PNG (the test program writes BMP, converted here).
     Exit code 1 if a test differs from its baseline or fails.
 #>
 
@@ -140,6 +141,59 @@ while (($pending.Count -gt 0) -or ($running.Count -gt 0))
     }
 }
 
+# screenshots: BMP to PNG conversion, and the difference image (the baseline darkened, the pixels that changed in red;
+# returns the number of changed pixels)
+Add-Type -AssemblyName System.Drawing
+# a type stays loaded in the PowerShell session: when its code changes, its name must change too (here the number),
+# or a session that already ran the script would keep the old one
+if (-not ("SurfamiShots2" -as [type]))
+{
+    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
+public static class SurfamiShots2 {
+    static int[] Pixels(Bitmap b) {
+        var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        var p = new int[b.Width * b.Height]; Marshal.Copy(d.Scan0, p, 0, p.Length); b.UnlockBits(d); return p;
+    }
+    // the test program writes BMP screenshots (no image library there): they are kept as PNG, a fraction of the size
+    public static void ToPng(string bmpPath, string pngPath) {
+        using (var b = new Bitmap(bmpPath)) b.Save(pngPath, ImageFormat.Png);
+    }
+    public static int Diff(string basePath, string nowPath, string outPath) {
+        using (var a = new Bitmap(basePath)) using (var b = new Bitmap(nowPath)) {
+            int w = Math.Max(a.Width, b.Width), h = Math.Max(a.Height, b.Height), changed = 0;
+            var pa = Pixels(a); var pb = Pixels(b); var po = new int[w * h];
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+                int ca = (x < a.Width && y < a.Height) ? pa[y * a.Width + x] : 0;
+                int cb = (x < b.Width && y < b.Height) ? pb[y * b.Width + x] : 0;
+                if (ca != cb) { po[y * w + x] = unchecked((int)0xffff2020); changed++; }
+                else { int r = ((ca >> 16) & 0xff) / 4, g = ((ca >> 8) & 0xff) / 4, bl = (ca & 0xff) / 4; po[y * w + x] = unchecked((int)0xff000000) | (r << 16) | (g << 8) | bl; }
+            }
+            using (var o = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+                var d = o.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                Marshal.Copy(po, 0, d.Scan0, po.Length); o.UnlockBits(d); o.Save(outPath, ImageFormat.Png);
+            }
+            return changed / 4; // the hi-res frame has 2x2 output pixels per SNES pixel
+        }
+    }
+}
+"@
+}
+
+
+# the BMP screenshots of a folder become PNG (the BMP is removed)
+function Convert-ShotsToPng([string]$dir)
+{
+    if (-not (Test-Path -LiteralPath $dir)) { return }
+    foreach ($bmp in @(Get-ChildItem -LiteralPath $dir -Filter "frame*.bmp" -File))
+    {
+        [SurfamiShots2]::ToPng($bmp.FullName, [System.IO.Path]::ChangeExtension($bmp.FullName, ".png"))
+        Remove-Item -LiteralPath $bmp.FullName -Force
+    }
+}
+
+foreach ($t in $tests) { Convert-ShotsToPng (Join-Path $resultsDir $t.name) }
+
 # --- compare with the baseline (or record it)
 
 $fields = @("lines", "video", "audio", "samples", "nonZeroSamples", "clippedSamples", "firstSoundSample", "minSP", "spriteRangeOverLines", "spriteTimeOverLines")
@@ -215,45 +269,20 @@ foreach ($e in $report)
 }
 Write-Host ("{0} test(s) in {1:N0}s, {2} failed." -f $tests.Count, ((Get-Date) - $started).TotalSeconds, $failures)
 
-# difference image: the baseline darkened, the pixels that changed in red. Returns the number of changed pixels
-Add-Type -AssemblyName System.Drawing
-if (-not ("SurfamiImageDiff" -as [type]))
-{
-    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
-using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
-public static class SurfamiImageDiff {
-    static int[] Pixels(Bitmap b) {
-        var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-        var p = new int[b.Width * b.Height]; Marshal.Copy(d.Scan0, p, 0, p.Length); b.UnlockBits(d); return p;
-    }
-    public static int Diff(string basePath, string nowPath, string outPath) {
-        using (var a = new Bitmap(basePath)) using (var b = new Bitmap(nowPath)) {
-            int w = Math.Max(a.Width, b.Width), h = Math.Max(a.Height, b.Height), changed = 0;
-            var pa = Pixels(a); var pb = Pixels(b); var po = new int[w * h];
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
-                int ca = (x < a.Width && y < a.Height) ? pa[y * a.Width + x] : 0;
-                int cb = (x < b.Width && y < b.Height) ? pb[y * b.Width + x] : 0;
-                if (ca != cb) { po[y * w + x] = unchecked((int)0xffff2020); changed++; }
-                else { int r = ((ca >> 16) & 0xff) / 4, g = ((ca >> 8) & 0xff) / 4, bl = (ca & 0xff) / 4; po[y * w + x] = unchecked((int)0xff000000) | (r << 16) | (g << 8) | bl; }
-            }
-            using (var o = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
-                var d = o.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-                Marshal.Copy(po, 0, d.Scan0, po.Length); o.UnlockBits(d); o.Save(outPath, ImageFormat.Png);
-            }
-            return changed / 4; // the hi-res frame has 2x2 output pixels per SNES pixel
-        }
-    }
-}
-"@
-}
-
 $html = New-Object System.Text.StringBuilder
 [void]$html.Append("<html><head><meta charset='utf-8'><title>surFami ROM tests</title><style>" +
     "body{font-family:sans-serif;background:#222;color:#ddd} .PASS{color:#6c6}.FAIL,.ERROR{color:#f66}.NEW{color:#fc6}.RECORDED{color:#6cf}" +
     ".test{border-top:1px solid #444;padding:8px 0} .details{font-size:13px;color:#bbb;margin:4px 0 8px 0}" +
     ".cps{display:flex;flex-wrap:wrap;gap:12px} .cp{border:2px solid #333;padding:6px;background:#1a1a1a} .cp.diff{border-color:#e33}" +
     ".cp .title{font-size:13px;margin-bottom:4px} .imgs{display:flex;gap:6px} .imgs div{text-align:center;font-size:11px;color:#999}" +
-    "img{width:256px;image-rendering:pixelated;display:block}</style></head><body>")
+    "img{width:256px;image-rendering:pixelated;display:block} .imgs img{cursor:zoom-in}" +
+    "#zoom{display:none;position:fixed;inset:0;background:rgba(0,0,0,.88);z-index:10;cursor:zoom-out;flex-direction:column;align-items:center;justify-content:center}" +
+    "#zoom img{width:auto;height:88vh;max-width:96vw;object-fit:contain} #zoom div{margin-top:8px;font-size:14px}</style></head><body>" +
+    "<div id='zoom'><img alt=''><div></div></div>" +
+    "<script>document.addEventListener('click',function(e){var z=document.getElementById('zoom');" +
+    "if(e.target.closest('#zoom')){z.style.display='none';return;}" +
+    "if(e.target.tagName==='IMG'&&e.target.closest('.imgs')){z.querySelector('img').src=e.target.src;z.querySelector('div').textContent=e.target.alt;z.style.display='flex';}});" +
+    "document.addEventListener('keydown',function(e){if(e.key==='Escape')document.getElementById('zoom').style.display='none';});</script>")
 $passed = @($report | Where-Object { $_.status -eq "PASS" }).Count
 [void]$html.Append("<h2>surFami ROM tests - $(Get-Date -Format 'yyyy-MM-dd HH:mm')</h2><p>$($report.Count) test(s): $passed passed, $failures failed.</p>")
 
@@ -268,19 +297,20 @@ foreach ($e in $report)
     foreach ($c in $e.checkpoints)
     {
         $f = $c.frame
-        $baseShot = Join-Path $baselineDir "$name\frame$f.bmp"
-        $nowShot = Join-Path $resultsDir "$name\frame$f.bmp"
+        Convert-ShotsToPng (Join-Path $baselineDir $name)   # baselines recorded before the PNG screenshots
+        $baseShot = Join-Path $baselineDir "$name\frame$f.png"
+        $nowShot = Join-Path $resultsDir "$name\frame$f.png"
         $hasBase = (-not $Record) -and (Test-Path -LiteralPath $baseShot)
         $title = "frame $f"
         if ($c.differs -and -not $c.videoDiffers) { $title += " - same image, audio/stats changed" }
 
         $imgs = ""
-        if ($hasBase) { $imgs += "<div>baseline<img src='baseline/$name/frame$f.bmp'></div>" }
-        $imgs += "<div>now<img src='results/$name/frame$f.bmp'></div>"
+        if ($hasBase) { $imgs += "<div>baseline<img src='baseline/$name/frame$f.png' alt='$name - frame $f - baseline'></div>" }
+        $imgs += "<div>now<img src='results/$name/frame$f.png' alt='$name - frame $f - now'></div>"
         if ($hasBase -and $c.videoDiffers -and (Test-Path -LiteralPath $nowShot))
         {
-            $changed = [SurfamiImageDiff]::Diff($baseShot, $nowShot, (Join-Path $resultsDir "$name\diff$f.png"))
-            $imgs += "<div>differences<img src='results/$name/diff$f.png'></div>"
+            $changed = [SurfamiShots2]::Diff($baseShot, $nowShot, (Join-Path $resultsDir "$name\diff$f.png"))
+            $imgs += "<div>differences<img src='results/$name/diff$f.png' alt='$name - frame $f - differences'></div>"
             $title += " - $changed pixel(s) changed"
         }
 

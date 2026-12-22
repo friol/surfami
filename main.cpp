@@ -50,7 +50,7 @@
 
 #pragma comment(lib, "windowscodecs.lib")
 
-const  char* g_surfamiVersion = "1.5.0";
+const  char* g_surfamiVersion = "1.5.2";
 
 struct WGL_WindowData { HDC hDC; };
 
@@ -660,10 +660,20 @@ void displayRomLoadingLogWindow(std::vector<std::string>& romLoadingLog)
 {
     ImGui::Begin("ROM loading log window", &g_windows[WND_ROM_LOG].visible);
 
+    // the log scrolls above the Clear button, which stays at the bottom of the window
+    const float footerHeight = ImGui::GetFrameHeightWithSpacing();
+    ImGui::BeginChild("RomLogLines", ImVec2(0, -footerHeight), false, ImGuiWindowFlags_HorizontalScrollbar);
     for (auto& log : romLoadingLog)
     {
-        ImGui::Text(log.c_str());
+        ImGui::TextUnformatted(log.c_str());   // not Text: a % in a file name would be read as a format
     }
+    // when a load adds lines, they are shown: scroll to the bottom
+    static size_t shownLines = 0;
+    if (romLoadingLog.size() > shownLines) ImGui::SetScrollHereY(1.0f);
+    shownLines = romLoadingLog.size();
+    ImGui::EndChild();
+
+    if (ImGui::Button("Clear")) romLoadingLog.clear();
 
     ImGui::End();
 }
@@ -1589,7 +1599,8 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
         g_frameRunner.reset();
         g_emuFrames = 0;
         totCPUCycles = 0;
-        romLoadingLog.clear();
+        // the log of the earlier loads stays (the window has a Clear button): an empty line separates them
+        if (!romLoadingLog.empty()) romLoadingLog.push_back("");
         g_romBaseName.clear();
         g_saveStateSlot = g_loadStateSlot = -1;
 
@@ -1645,8 +1656,10 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
         }
         else
         {
-            // nothing to run: back to the TV static
+            // nothing to run: back to the TV static, and say why
             emustatus = -1;
+            const std::string shownName = std::filesystem::path(archiveEntry.empty() ? romName : archiveEntry).filename().u8string();
+            g_errorMessage = "Cannot load " + shownName + ":\n\n" + theRomLoader.getLastError();
         }
 
         fileDialog.ClearSelected();

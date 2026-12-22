@@ -49,7 +49,7 @@ private:
 	int bgTileBaseAddress=0;
 	int mainScreenDesignation=0;
 	int subScreenDesignation = 0;
-	unsigned char iniDisp = 0;
+	unsigned char iniDisp = 0x80;
 	unsigned char obSel = 0;
 	unsigned char screenDisabled = 0;
 	unsigned char cgwSel = 0;
@@ -138,6 +138,11 @@ private:
 	unsigned int hdmaStartingPos = 1104 / 6;	// HDMA of each line at H=1104 master clocks (dot 276), as on the hardware
 	unsigned int totScanlines = 262;
 	bool hdmaStartedForThisLine = false;
+	// the PPU draws a line from about H=88 master clocks (dot 22): the writes before that point (also those early in the
+	// same line, as the Super Putty status bar split at the start of line 32) end up in it. Not in the states: they
+	// are saved at the start of line 0, which is never drawn
+	const unsigned int lineRenderPos = (88 + 5) / 6;
+	bool lineRenderedForThisLine = false;
 
 	bool writeBreakpoint = false;
 	bool opvctFlipFlop = false;
@@ -245,7 +250,8 @@ public:
 	}
 
 	void writeOAM(unsigned char val);
-	unsigned char readOAM() { return OAM[OAMAddr++ & 0x1ff]; }
+	// the high table (200-21F) is mirrored in 220-3FF
+	unsigned char readOAM() { const unsigned short int a = OAMAddr; OAMAddr = (OAMAddr + 1) & 0x03ff; return (a & 0x200) ? OAM[0x200 | (a & 0x1f)] : OAM[a]; }
 	unsigned char* getOAMPtr() { return OAM; }
 
 	unsigned char cgramRead(unsigned short int offset);
