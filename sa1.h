@@ -39,6 +39,8 @@ public:
 
 	// the BW-RAM is the SRAM of the cartridge (owned by the mmu)
 	void attach(const std::vector<unsigned char>& romImage, unsigned char* bwramData, unsigned int bwramBytes, bool isPal);
+	// the region is known after the ROM is attached (and can be forced in the settings): lines per frame of the timer
+	void setPal(bool isPal) { pal = isPal; }
 
 	// runs the SA-1 up to the master clock "now"
 	void runUntil(long long now);

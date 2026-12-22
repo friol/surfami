@@ -13,6 +13,7 @@
 
 #include "imgui.h"
 #include "imfilebrowser.h"
+#include "guiUtils.h"
 #include "romArchive.h"
 #include "json.hpp"
 
@@ -793,6 +794,7 @@ public:
 
 		ImGui::SetNextWindowSize(ImVec2(1050, 640), ImGuiCond_FirstUseEver);
 		ImGui::SetNextWindowPos(ImVec2(80, 60), ImGuiCond_FirstUseEver);
+		ImGui::SetNextWindowBgAlpha(1.0f);   // opaque, as the other tool windows
 		bool visible = ImGui::Begin("ROM tests editor", &open, ImGuiWindowFlags_MenuBar | (dirty ? ImGuiWindowFlags_UnsavedDocument : 0));
 		if (!visible)
 		{
@@ -845,9 +847,12 @@ public:
 		}
 
 		if (confirmDelete) { ImGui::OpenPopup("Delete test?"); confirmDelete = false; }
+		ImGui::SetNextWindowBgAlpha(1.0f);
+		centerNextWindow();
 		if (ImGui::BeginPopupModal("Delete test?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		{
 			if (selected >= 0 && selected < (int)tests.size()) ImGui::Text("Delete \"%s\"?", tests[selected].name.c_str());
+			centerButtonRow(2, 100);
 			if (ImGui::Button("Delete", ImVec2(100, 0)))
 			{
 				if (selected >= 0 && selected < (int)tests.size())
@@ -864,9 +869,12 @@ public:
 		}
 
 		if (confirmReload) { ImGui::OpenPopup("Discard changes?"); confirmReload = false; }
+		ImGui::SetNextWindowBgAlpha(1.0f);
+		centerNextWindow();
 		if (ImGui::BeginPopupModal("Discard changes?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		{
 			ImGui::TextUnformatted("Reload the file and lose the unsaved changes?");
+			centerButtonRow(2, 100);
 			if (ImGui::Button("Reload", ImVec2(100, 0))) { load(); ImGui::CloseCurrentPopup(); }
 			ImGui::SameLine();
 			if (ImGui::Button("Cancel", ImVec2(100, 0))) ImGui::CloseCurrentPopup();

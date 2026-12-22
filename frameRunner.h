@@ -27,7 +27,7 @@ private:
 	long long apuClock = 0;     // master clocks the APU has been run for
 	double spcCyclesDue = 0.0;  // SPC700 cycles to run to reach apuClock
 	int spcCyclesToStep = 0;    // SPC700 cycles towards the next apu::step
-	int masterClocksToPPU = 0;  // master clocks not yet given to the PPU (less than 6)
+	int masterClocksToPPU = 0;  // master clocks not yet given to the PPU
 	int lastScanline = 0;       // to detect a new scanline (DRAM refresh)
 
 	// runs the APU up to the master clock "until"
@@ -71,11 +71,11 @@ private:
 
 		// the PPU handles at most one scanline per step: a long DMA is given to it in pieces
 		masterClocksToPPU += masterClocks;
-		while (masterClocksToPPU >= 6)
+		while (masterClocksToPPU > 0)
 		{
-			const int units = (std::min)(masterClocksToPPU / 6, 64);
-			if (thePPU.step(units, theMMU, theCPU)) frameEnded = true;
-			masterClocksToPPU -= units * 6;
+			const int clocks = (std::min)(masterClocksToPPU, 384);
+			if (thePPU.step(clocks, theMMU, theCPU)) frameEnded = true;
+			masterClocksToPPU -= clocks;
 		}
 
 		syncAPU(cpuClock, theAPU, theAudioSys);
@@ -91,7 +91,7 @@ private:
 		long long t = cpuClock + elapsedInInstruction;
 		if (thePPU.getCurrentScanline() != lastScanline)
 		{
-			const int pos = thePPU.getInternalCyclesCounter() * 6 + masterClocksToPPU;
+			const int pos = thePPU.getHClock() + masterClocksToPPU;
 			if ((pos < dramRefreshPosition) && ((pos + elapsedInInstruction) > dramRefreshPosition)) t += dramRefreshMasterClocks;
 		}
 		return t;
@@ -103,7 +103,7 @@ private:
 	{
 		bool frameEnded = advanceClocks(masterClocks, theCPU, theMMU, thePPU, theAPU, theAudioSys);
 		if ((thePPU.getCurrentScanline() != lastScanline) &&
-			((thePPU.getInternalCyclesCounter() * 6 + masterClocksToPPU) >= dramRefreshPosition))
+			((thePPU.getHClock() + masterClocksToPPU) >= dramRefreshPosition))
 		{
 			lastScanline = thePPU.getCurrentScanline();
 			if (advanceClocks(dramRefreshMasterClocks, theCPU, theMMU, thePPU, theAPU, theAudioSys)) frameEnded = true;

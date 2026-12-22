@@ -167,7 +167,9 @@ void romLoader::checkRomType(std::vector<unsigned char>* romContents, bool& isHi
 	}
 
 	int romAdder = 0;
-	const int listOfPALCountries[] = {2,3,4,5,7,8,9,0x0a,0x0b,0x0c}; //?
+	// PAL (50 Hz) countries: Europe, Scandinavia, Finland, Denmark, France, Holland, Spain, Germany, Italy, China, Indonesia,
+	// Australia. Japan, USA, Korea, Canada and Brazil (PAL-M, 60 Hz) are NTSC
+	const int listOfPALCountries[] = {2,3,4,5,6,7,8,9,0x0a,0x0b,0x0c,0x11};
 
 	// check header with sophisticated heuristics
 	std::string romnameFromHeader;

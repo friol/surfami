@@ -146,8 +146,8 @@ void mmu::serialize(stateSerializer& s)
 // The PPU is advanced after every instruction: the accesses of the current one so far are added to its position
 void mmu::latchCounters()
 {
-	const int lineClocks = 1364;
-	int clocks = pPPU->getInternalCyclesCounter() * 6 + accessCount * 6 + extraMasterClocks;
+	const int lineClocks = (int)pPPU->lineMasterClocks();
+	int clocks = pPPU->getHClock() + accessCount * 6 + extraMasterClocks;
 	int v = pPPU->getCurrentScanline();
 	if (clocks >= lineClocks) { clocks -= lineClocks; v++; }
 	latchedH = (unsigned short int)(clocks / 4);	// a dot is 4 master clocks
@@ -372,6 +372,18 @@ void mmu::DMAstart(unsigned char val)
 	// The bytes are moved with read8/write8, whose access time must not be counted
 	accessTiming = false;
 	extraMasterClocks += 16;
+
+	// the DMA starts after the CPU has fetched the opcode that follows the write to 420B: that byte is on the data bus, and it
+	// is what a DMA from an unmapped address copies (SNES3D Demo: the end of its mode 7 map). During the write PC still points
+	// to the store instruction
+	if (pCPU)
+	{
+		const unsigned int pb = pCPU->getPB() << 16;
+		const unsigned int pc = pCPU->getPC();
+		const unsigned char mode = read8(pb | pc) & 0x0f;
+		const unsigned int length = (mode == 0x0f) ? 4 : (((mode >= 0x0c) || (mode == 0x09)) ? 3 : 2);
+		read8(pb | ((pc + length) & 0xffff));	// leaves the byte in cpuOpenBus
+	}
 
 	for (int dmaChannel = 0;dmaChannel < 8;dmaChannel++)
 	{
@@ -1431,8 +1443,7 @@ unsigned char mmu::readBus(unsigned int address)
 			//	PPU Interrupts - H/V-Blank Flag and Joypad Busy Flag (R) - TODO
 			unsigned char res = 0;
 			if (pPPU->isVBlankActive()) res |= 0x80;
-			int intcyc = pPPU->getInternalCyclesCounter();
-			if (/*(intcyc<1) ||*/ (intcyc>(1096 / 6))) res |= 0x40;
+			if (pPPU->getHClock() > 1096) res |= 0x40;
 			return res;
 		}
 		else if (adr == 0x4218)

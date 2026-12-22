@@ -134,14 +134,12 @@ private:
 	unsigned int scanline=0;
 
 	unsigned int vblankStartScanline = 0xe1; // right after the visible scanlines: 225 (1-224), or 240 (1-239) with overscan
-	unsigned int cyclesPerScanline = 1364/6;
-	unsigned int hdmaStartingPos = 1104 / 6;	// HDMA of each line at H=1104 master clocks (dot 276), as on the hardware
-	unsigned int totScanlines = 262;
+	unsigned int hdmaStartingPos = 1104;	// HDMA of each line at H=1104 master clocks (dot 276), as on the hardware
 	bool hdmaStartedForThisLine = false;
 	// the PPU draws a line from about H=88 master clocks (dot 22): the writes before that point (also those early in the
 	// same line, as the Super Putty status bar split at the start of line 32) end up in it. Not in the states: they
 	// are saved at the start of line 0, which is never drawn
-	const unsigned int lineRenderPos = (88 + 5) / 6;
+	const unsigned int lineRenderPos = 88;
 	bool lineRenderedForThisLine = false;
 
 	bool writeBreakpoint = false;
@@ -167,7 +165,23 @@ public:
 
 	unsigned char openBus = 0;
 	unsigned char m_ppu2_open_bus = 0;
-	unsigned int internalCyclesCounter = 0;
+	unsigned int hClock = 0;	// position in the current line, in master clocks (a dot is 4)
+
+	// a line is 1364 master clocks, except (as on the hardware) line 240 of the odd fields in NTSC without interlace
+	// (1360) and line 311 of the odd fields in PAL with interlace (1368)
+	unsigned int lineMasterClocks() const
+	{
+		const bool interlace = (setini & 0x01) != 0;
+		const bool oddField = (m_stat78 & 0x80) != 0;
+		if ((standard == 0) && !interlace && oddField && (scanline == 240)) return 1360;
+		if ((standard == 1) && interlace && oddField && (scanline == 311)) return 1368;
+		return 1364;
+	}
+	// 262 lines NTSC, 312 PAL, one more in the even fields with interlace
+	unsigned int frameLines() const
+	{
+		return ((standard == 0) ? 262u : 312u) + ((((setini & 0x01) != 0) && ((m_stat78 & 0x80) == 0)) ? 1u : 0u);
+	}
 
 	bool getWriteBreakpoint() { return writeBreakpoint; }
 
@@ -279,18 +293,18 @@ public:
 
 	void toggleBgActive(int bgnum) { isBgActive[bgnum] = !isBgActive[bgnum]; }
 
-	bool step(int numCycles,mmu& theMMU,cpu5a22& theCPU);
+	bool step(int masterClocks,mmu& theMMU,cpu5a22& theCPU);
 	bool isVBlankActive() { return scanline >= vblankStartScanline; }
 	// the vblank starts within "masterClocks" from now (the PPU is advanced after every CPU instruction:
 	// the accesses of the current one can already be past the start)
 	bool vblankStartsWithin(int masterClocks)
 	{
-		if ((int)(internalCyclesCounter * 6) + masterClocks < (int)(cyclesPerScanline * 6)) return false;
+		if ((int)hClock + masterClocks < (int)lineMasterClocks()) return false;
 		const unsigned int next = scanline + 1;
 		const unsigned int start = (next == 225) ? ((setini & 0x04) ? 240u : 225u) : vblankStartScanline;
 		return next == start;
 	}
-	int getInternalCyclesCounter() { return internalCyclesCounter; }
+	int getHClock() { return hClock; }	// master clocks into the current line
 
 	std::vector<std::string> getM7Matrix();
 	unsigned char getMPY(unsigned int addr);
@@ -300,7 +314,6 @@ public:
 	void setStandard(int val)
 	{
 		standard = val;
-		totScanlines = (standard == 0) ? 262 : 312;
 	}
 
 	int getCurrentScanline() 

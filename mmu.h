@@ -282,7 +282,7 @@ public:
 	// so manual reads of $4016 without a new latch return 1
 	void autoJoypadRead() { if (nmiTimen & 0x01) latchedState = 0xffff; }
 	void clearNMIFlag() { nmiFlag = false; nmiFlagReadEarly = false; }
-	void setStandard(int val) { standard = val; pPPU->setStandard(val); }
+	void setStandard(int val) { standard = val; pPPU->setStandard(val); if (sa1Chip) sa1Chip->setPal(val == 1); }
 	void setHiRom(bool val) { isHiRom = val; }
 	void setRomSize(size_t romBytes) { loRomSramWholeBank = (romBytes <= 0x200000) && (sramSize <= 0x8000); }
 

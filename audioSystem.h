@@ -42,8 +42,8 @@ public:
 	static void setVideoStandard(int standard)
 	{
 		masterClock = (standard == 1) ? 21281370.0 : 21477272.0;
-		// a scanline is 227 PPU units of 6 master clocks, as in the PPU
-		framesPerSecond = (float)(masterClock / (227.0 * 6.0 * ((standard == 1) ? 312.0 : 262.0)));
+		// a line is 1364 master clocks; in NTSC (without interlace) every other frame is 4 master clocks shorter
+		framesPerSecond = (float)(masterClock / ((standard == 1) ? (1364.0 * 312.0) : (1364.0 * 262.0 - 2.0)));
 	}
 
 	bool audioSystemInited = false;

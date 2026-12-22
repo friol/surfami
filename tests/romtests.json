@@ -4,7 +4,7 @@
   "tests": [
     { "name": "smw-pal", "rom": "Super Mario World (E) (v1.1).sfc", "note": "PAL, overscan, mosaic" },
     { "name": "actraiser", "rom": "ActRaiser (U) [!].smc", "note": "CPU/APU port handshake" },
-    { "name": "zool", "rom": "Zool (E).smc", "note": "long DMA during NMI", "checkpoints": [ 400, 800, 1100 ], "input": "400:start:4,800:start:4,950:start:4,1100:start:4" },
+    { "name": "zool", "rom": "Zool (E).smc", "note": "long DMA during NMI", "checkpoints": [ 400, 800, 1000 ], "input": "400:start:4,800:start:4,900:start:4" },
     { "name": "robocop", "rom": "Robocop Versus The Terminator (E).smc", "note": "V-IRQ enabled on the current line" },
     { "name": "prince-of-persia", "rom": "Prince of Persia (E) [!].smc", "note": "sprite priority" },
     { "name": "dkc", "rom": "Donkey Kong Country (Europe) (En,Fr,De).sfc", "note": "HiROM" },

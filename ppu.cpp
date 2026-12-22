@@ -94,7 +94,7 @@ void ppu::powerOn()
 	scanline = 0;
 	vblankStartScanline = 225;
 	visibleLines = 224;
-	internalCyclesCounter = 0;
+	hClock = 0;
 	hdmaStartedForThisLine = false;
 	lineRenderedForThisLine = false;
 	writeBreakpoint = false;
@@ -188,7 +188,13 @@ void ppu::serialize(stateSerializer& s)
 	s.io(scanline);
 	s.io(vblankStartScanline);
 	s.io(visibleLines);
-	s.io(internalCyclesCounter);
+	// in units of 6 master clocks, as in the states saved before the PPU counted master clocks (states are saved at
+	// the start of a frame: what is lost is less than 6 master clocks, the same when the GUI and the test runner load it)
+	{
+		unsigned int hUnits = hClock / 6;
+		s.io(hUnits);
+		if (s.loading) hClock = hUnits * 6;
+	}
 	s.io(hdmaStartedForThisLine);
 	s.io(opvctFlipFlop);
 	s.io(openBus);
@@ -2118,14 +2124,16 @@ void ppu::checkTimerIRQ(unsigned int hDotFrom, unsigned int hDotTo, mmu& theMMU,
 	}
 }
 
-bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
+bool ppu::step(int masterClocks, mmu& theMMU, cpu5a22& theCPU)
 {
-	// H position in dots: 1 dot is 4 master clocks, internalCyclesCounter counts 6 master clocks units
-	const unsigned int hDotBefore = (internalCyclesCounter * 6) / 4;
-	internalCyclesCounter += numCycles;
-	checkTimerIRQ(hDotBefore, (internalCyclesCounter * 6) / 4, theMMU, theCPU);
+	// H position in dots: 1 dot is 4 master clocks
+	const unsigned int hDotBefore = hClock / 4;
+	hClock += masterClocks;
+	checkTimerIRQ(hDotBefore, hClock / 4, theMMU, theCPU);
 
-	if ((internalCyclesCounter >= hdmaStartingPos)&&(hdmaStartedForThisLine==false))
+	const unsigned int lineLength = lineMasterClocks();
+
+	if ((hClock >= hdmaStartingPos)&&(hdmaStartedForThisLine==false))
 	{
 		hdmaStartedForThisLine = true;
 		// HDMA transfers happen on the lines 0-224 (0-239 with overscan), never during vblank
@@ -2133,18 +2141,18 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 	}
 
 	// the lines 1-224 (1-239 with overscan) are shown as the rows 0-223 (0-238) of the picture
-	if ((internalCyclesCounter >= lineRenderPos) && !lineRenderedForThisLine && (internalCyclesCounter < cyclesPerScanline))
+	if ((hClock >= lineRenderPos) && !lineRenderedForThisLine && (hClock < lineLength))
 	{
 		lineRenderedForThisLine = true;
 		if ((scanline >= 1) && (scanline < vblankStartScanline)) renderScanline(scanline - 1);
 	}
 
-	if (internalCyclesCounter >= cyclesPerScanline)
+	if (hClock >= lineLength)
 	{
 		scanline += 1;
 		hdmaStartedForThisLine = false;
 		lineRenderedForThisLine = false;
-		internalCyclesCounter %= cyclesPerScanline;
+		hClock -= lineLength;
 
 		// overscan (SETINI bit 2) is checked at the end of line 224: the vblank starts at line 225 or 240
 		if (scanline == 225)
@@ -2170,7 +2178,7 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 		}
 
 		bool frameEnded = false;
-		if (scanline >= totScanlines)
+		if (scanline >= frameLines())
 		{
 			scanline = 0;
 			mosaicStartLine = 1;
@@ -2183,7 +2191,7 @@ bool ppu::step(int numCycles, mmu& theMMU, cpu5a22& theCPU)
 		}
 
 		// timer IRQ for the part of the new scanline already elapsed
-		checkTimerIRQ(0, (internalCyclesCounter * 6) / 4, theMMU, theCPU);
+		checkTimerIRQ(0, hClock / 4, theMMU, theCPU);
 
 		return frameEnded;
 	}

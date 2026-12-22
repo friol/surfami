@@ -47,6 +47,7 @@
 #include "saveState.h"
 #include "frameRunner.h"
 #include "romTestsEditor.h"
+#include "guiUtils.h"
 
 #pragma comment(lib, "windowscodecs.lib")
 
@@ -88,6 +89,7 @@ struct loadedRomInfo
     romHeaderInfo header;
     bool isHiRom = false;
     int standard = 0;           // 0 NTSC, 1 PAL
+    bool regionForced = false;  // the standard comes from Settings > Region, not from the header
     std::string coprocessor;
     bool coprocessorSupported = true;
 };
@@ -97,6 +99,11 @@ static loadedRomInfo g_romInfo;
 // 0 square pixels (256x224 shown as 8:7), 1 TV (pixels as wide as on a television: 8:7 NTSC, about 1.39 PAL,
 // from the region of the game), 2 4:3
 enum aspectMode { ASPECT_SQUARE, ASPECT_TV, ASPECT_4_3 };
+
+// Settings > Region, saved in imgui.ini ([surFami][Video] section): the video standard of the emulated SNES, from the ROM
+// header (auto) or forced. Applied when a ROM is loaded or reset
+enum regionMode { REGION_AUTO, REGION_NTSC, REGION_PAL };
+static int g_regionMode = REGION_AUTO;
 static int g_aspectMode = ASPECT_SQUARE;
 
 // File > Recent games: the last games loaded, most recent first, saved in imgui.ini ([surFami][RecentGames] section)
@@ -390,6 +397,7 @@ void registerWindowsSettingsHandler()
         {
             int v = 0;
             if ((sscanf_s(line, "AspectRatio=%d", &v) == 1) && (v >= ASPECT_SQUARE) && (v <= ASPECT_4_3)) g_aspectMode = v;
+            else if ((sscanf_s(line, "Region=%d", &v) == 1) && (v >= REGION_AUTO) && (v <= REGION_PAL)) g_regionMode = v;
         }
         else if (entry == (void*)&g_recentGames)
         {
@@ -425,7 +433,7 @@ void registerWindowsSettingsHandler()
         }
         buf->append("\n");
 
-        buf->appendf("[%s][Video]\nAspectRatio=%d\n\n", h->TypeName, g_aspectMode);
+        buf->appendf("[%s][Video]\nAspectRatio=%d\nRegion=%d\n\n", h->TypeName, g_aspectMode, g_regionMode);
 
         buf->appendf("[%s][RecentGames]\n", h->TypeName);
         for (auto& g : g_recentGames)
@@ -941,6 +949,7 @@ void displayDebugWindow(cpu5a22& theCPU, debugger5a22& theDebugger5a22, mmu& the
 
     // error message box
     bool open = true;
+    centerNextWindow();
     if (ImGui::BeginPopupModal("MsgBox", &open))
     {
         ImGui::Text("Must enter a value");
@@ -1024,6 +1033,20 @@ void displayVRAMViewerWindow(GLuint renderTexture,int image_width,int image_heig
     ImGui::End();
 }
 
+// the status message over the bottom center of the video (pos, size), in fullscreen (in a window it is in the status
+// bar): a long one (as a file path) wraps on more lines
+void drawStatusMsgOverlay(ImDrawList* drawList, ImVec2 pos, ImVec2 size, float fontSize)
+{
+    const char* text = g_statusMsg.c_str();
+    ImFont* font = ImGui::GetFont();
+    const float margin = fontSize * 0.5f;
+    const float wrapWidth = (std::max)(size.x - margin * 3.0f, fontSize * 4.0f);
+    const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, wrapWidth, text);
+    const ImVec2 textPos(pos.x + (size.x - textSize.x) * 0.5f, pos.y + size.y - textSize.y - margin);
+    drawList->AddRectFilled(ImVec2(textPos.x - margin * 0.5f, textPos.y - margin * 0.25f), ImVec2(textPos.x + textSize.x + margin * 0.5f, textPos.y + textSize.y + margin * 0.25f), IM_COL32(0, 0, 0, 140), 4.0f);
+    drawList->AddText(font, fontSize, textPos, IM_COL32(255, 255, 255, 255), text, nullptr, wrapWidth);
+}
+
 void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_width, int image_height, bool& isWindowFocused, ppu& thePPU)
 {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -1049,6 +1072,9 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
 
     renderToTexture(renderTextureHires, image_width * 2, image_height * 2, thePPU.getHiresFramebuffer(), size, thePPU.getPPUMaxResolutionY() * 2);
 
+    // indicators top left, one under the other: no throttle, then pause (or frame step)
+    float topLeftY = viewport->Pos.y;
+
     // no throttle indicator, top left
     if (g_noThrottle)
     {
@@ -1057,10 +1083,11 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
         const float fontSize = (std::max)(ImGui::GetFontSize() * 1.5f, viewport->Size.y / 30.0f);
         const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
         const float margin = fontSize * 0.5f;
-        const ImVec2 pos(viewport->Pos.x + margin, viewport->Pos.y + margin * 0.5f);
+        const ImVec2 pos(viewport->Pos.x + margin, topLeftY + margin * 0.5f);
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         drawList->AddRectFilled(ImVec2(pos.x - margin * 0.5f, pos.y - margin * 0.25f), ImVec2(pos.x + textSize.x + margin * 0.5f, pos.y + textSize.y + margin * 0.25f), IM_COL32(0, 0, 0, 140), 4.0f);
         drawList->AddText(font, fontSize, pos, IM_COL32(255, 128, 0, 255), text);
+        topLeftY = pos.y + textSize.y + margin * 0.25f;
     }
 
     // fps counter, top right (F9 toggles it)
@@ -1078,8 +1105,7 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
         drawList->AddText(font, fontSize, pos, IM_COL32(255, 255, 0, 255), fpsText);
     }
 
-    // pause indicator, center
-    // (in frame step mode a small indicator, top left, so the frame stays visible)
+    // pause indicator, top left (in frame step mode with the frame number)
     if (g_paused && g_frameStepMode)
     {
         char text[64];
@@ -1088,19 +1114,19 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
         const float fontSize = (std::max)(ImGui::GetFontSize(), viewport->Size.y / 40.0f);
         const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
         const float margin = fontSize * 0.5f;
-        const ImVec2 pos(viewport->Pos.x + margin, viewport->Pos.y + margin);
+        const ImVec2 pos(viewport->Pos.x + margin, topLeftY + margin * 0.5f);
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         drawList->AddRectFilled(ImVec2(pos.x - margin * 0.5f, pos.y - margin * 0.25f), ImVec2(pos.x + textSize.x + margin * 0.5f, pos.y + textSize.y + margin * 0.25f), IM_COL32(0, 0, 0, 140), 4.0f);
         drawList->AddText(font, fontSize, pos, IM_COL32(255, 204, 0, 255), text);
     }
     else if (g_paused)
     {
-        const char* text = "PAUSED";
+        const char* text = "|| PAUSED";
         ImFont* font = ImGui::GetFont();
-        const float fontSize = (std::max)(ImGui::GetFontSize() * 2.0f, viewport->Size.y / 15.0f);
+        const float fontSize = (std::max)(ImGui::GetFontSize() * 1.5f, viewport->Size.y / 30.0f);   // as NO THROTTLE
         const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
         const float margin = fontSize * 0.5f;
-        const ImVec2 pos(viewport->Pos.x + (viewport->Size.x - textSize.x) * 0.5f, viewport->Pos.y + (viewport->Size.y - textSize.y) * 0.5f);
+        const ImVec2 pos(viewport->Pos.x + margin, topLeftY + margin * 0.5f);
         ImDrawList* drawList = ImGui::GetWindowDrawList();
         drawList->AddRectFilled(ImVec2(pos.x - margin * 0.5f, pos.y - margin * 0.25f), ImVec2(pos.x + textSize.x + margin * 0.5f, pos.y + textSize.y + margin * 0.25f), IM_COL32(0, 0, 0, 140), 4.0f);
         drawList->AddText(font, fontSize, pos, IM_COL32(255, 204, 0, 255), text);
@@ -1114,19 +1140,8 @@ void displaySNESScreenWindowFullscreen(GLuint renderTextureHires, int image_widt
         drawStateSlots(ImGui::GetWindowDrawList(), ImVec2(viewport->Pos.x + (viewport->Size.x - rowWidth) * 0.5f, viewport->Pos.y + squareSize * 0.5f), squareSize);
     }
 
-    // save state messages, bottom center
-    if (isStatusMsgVisible())
-    {
-        const char* text = g_statusMsg.c_str();
-        ImFont* font = ImGui::GetFont();
-        const float fontSize = (std::max)(ImGui::GetFontSize() * 1.5f, viewport->Size.y / 30.0f);
-        const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
-        const float margin = fontSize * 0.5f;
-        const ImVec2 pos(viewport->Pos.x + (viewport->Size.x - textSize.x) * 0.5f, viewport->Pos.y + viewport->Size.y - textSize.y - margin);
-        ImDrawList* drawList = ImGui::GetWindowDrawList();
-        drawList->AddRectFilled(ImVec2(pos.x - margin * 0.5f, pos.y - margin * 0.25f), ImVec2(pos.x + textSize.x + margin * 0.5f, pos.y + textSize.y + margin * 0.25f), IM_COL32(0, 0, 0, 140), 4.0f);
-        drawList->AddText(font, fontSize, pos, IM_COL32(255, 255, 255, 255), text);
-    }
+    // status messages (save states, saved images), bottom center
+    if (isStatusMsgVisible()) drawStatusMsgOverlay(ImGui::GetWindowDrawList(), viewport->Pos, viewport->Size, (std::max)(ImGui::GetFontSize() * 1.5f, viewport->Size.y / 30.0f));
 
     ImGui::End();
     ImGui::PopStyleColor();
@@ -1478,6 +1493,8 @@ void renderTvNoise(unsigned char* framebuffer, int width, int height)
     }
 }
 
+void setStatusMsg(const std::string& msg);
+
 void saveScreenshot(ppu& thePPU)
 {
     bmp::Bitmap image(thePPU.getPPUResolutionX() * 2, thePPU.getPPUResolutionY() * 2);
@@ -1493,10 +1510,16 @@ void saveScreenshot(ppu& thePPU)
         pixel = color;
     }
 
-    image.save("screenshotHires.bmp");
+    // the library doesn't report a failed write: check first that the file can be written
+    const std::filesystem::path fileName = std::filesystem::absolute("screenshotHires.bmp");
+    if (!std::ofstream(fileName, std::ios::binary | std::ios::app))
+    {
+        setStatusMsg("Cannot save the image to " + fileName.u8string());
+        return;
+    }
+    image.save(fileName.string());
+    setStatusMsg("Image saved to " + fileName.u8string());
 }
-
-void setStatusMsg(const std::string& msg);
 
 // ROM file dialog: setup, opening at startup, loading the selected ROM
 void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, audioSystem& theAudioSys, unsigned long int& totCPUCycles, ImGui::FileBrowser& fileDialog, std::vector<std::string>& romLoadingLog, int& emustatus, bool& isInitialOpening)
@@ -1609,6 +1632,11 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
         romLoader theRomLoader;
         if (theRomLoader.loadRom(romName, ourMMU, romLoadingLog, isHiRom, snesStandard, archiveEntry)==0)
         {
+            // Settings > Region can force the standard
+            const int headerStandard = snesStandard;
+            if (g_regionMode == REGION_NTSC) snesStandard = 0;
+            else if (g_regionMode == REGION_PAL) snesStandard = 1;
+            if (g_regionMode != REGION_AUTO) romLoadingLog.push_back(std::string("Region forced to ") + (snesStandard ? "PAL" : "NTSC") + " (Settings > Region)");
             ourMMU.setStandard(snesStandard);
             ourMMU.setHiRom(isHiRom);
             // PAL games run at 50 frames per second
@@ -1637,6 +1665,7 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
             g_romInfo.header = theRomLoader.getHeaderInfo();
             g_romInfo.isHiRom = isHiRom;
             g_romInfo.standard = snesStandard;
+            g_romInfo.regionForced = (g_regionMode != REGION_AUTO) && (snesStandard != headerStandard);
             g_romInfo.coprocessor = theRomLoader.getCoprocessor();
             g_romInfo.coprocessorSupported = theRomLoader.isCoprocessorSupported();
 
@@ -1800,7 +1829,7 @@ static void displayRomInfoWindow()
             row("Title", h.title);
             row("Mapping", std::string(g_romInfo.isHiRom ? "HiROM" : "LoROM") + ((h.mapMode & 0x10) ? ", FastROM" : ", SlowROM") + " (map mode " + hex(h.mapMode, 2) + ")");
             row("Header at", hex(h.headerAddress, 4));
-            row("Region", std::string(countryName(h.country)) + " (" + hex(h.country, 2) + "), " + (g_romInfo.standard ? "PAL 50Hz" : "NTSC 60Hz"));
+            row("Region", std::string(countryName(h.country)) + " (" + hex(h.country, 2) + "), " + (g_romInfo.standard ? "PAL 50Hz" : "NTSC 60Hz") + (g_romInfo.regionForced ? " (forced in Settings)" : ""));
             row("Version", "1." + std::to_string(h.version));
             row("Developer", hex(h.developer, 2));
             row("ROM size", kb(h.romBytes) + ((h.romSizeCode < 16) ? " (header: " + kb((size_t)1024 << h.romSizeCode) + ")" : ""));
@@ -2077,6 +2106,21 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
                 }
                 ImGui::EndMenu();
             }
+            if (ImGui::BeginMenu("Region"))
+            {
+                const char* names[] = { "Auto (from the ROM header)", "NTSC (60 Hz)", "PAL (50 Hz)" };
+                for (int m = REGION_AUTO;m <= REGION_PAL;m++)
+                {
+                    if (ImGui::MenuItem(names[m], nullptr, g_regionMode == m) && (g_regionMode != m))
+                    {
+                        g_regionMode = m;
+                        ImGui::MarkIniSettingsDirty();
+                        // the machine can't change standard while it runs
+                        if (!g_romBaseName.empty()) setStatusMsg("Region: applied at the next reset or ROM load");
+                    }
+                }
+                ImGui::EndMenu();
+            }
             if (ImGui::MenuItem("Fullscreen", "F11")) setFullscreen(true);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("F11 toggles fullscreen, Esc exits\nF9 shows/hides the fps counter");
             ImGui::EndMenu();
@@ -2113,10 +2157,12 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
     }
 
     if (openResetConfirm) ImGui::OpenPopup("Reset");
+    centerNextWindow();
     if (ImGui::BeginPopupModal("Reset", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
-        ImGui::Text("Reset the game? Progress not saved will be lost.");
+        ImGui::Text("Reset the emulated SNES? Progress not saved will be lost.");
         ImGui::Separator();
+        centerButtonRow(2, 120);
         if (ImGui::Button("Yes", ImVec2(120, 0)))
         {
             g_resetRequested = true;
@@ -2131,10 +2177,12 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
 
     if (!g_errorMessage.empty() && !ImGui::IsPopupOpen("Error")) ImGui::OpenPopup("Error");
     ImGui::SetNextWindowBgAlpha(1.0f);
+    centerNextWindow();
     if (ImGui::BeginPopupModal("Error", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
         ImGui::TextUnformatted(g_errorMessage.c_str());
         ImGui::Spacing();
+        centerButtonRow(1, 120);
         if (ImGui::Button("OK", ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_Escape))
         {
             g_errorMessage.clear();
@@ -2150,12 +2198,14 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
         if (!bannerLoaded) bannerLoaded = loadResourceTexture(IDR_BANNER, bannerTexture, 480, bannerWidth, bannerHeight);
         ImGui::OpenPopup("About surFami");
     }
+    centerNextWindow();
     if (ImGui::BeginPopupModal("About surFami", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
         if (bannerLoaded) ImGui::Image((void*)(intptr_t)bannerTexture, ImVec2((float)bannerWidth, (float)bannerHeight));
         ImGui::Text("surFami - SNES emulator - v%s - friol 2k23+", g_surfamiVersion);
         ImGui::Separator();
         ImGui::Text("Dear ImGui %s", IMGUI_VERSION);
+        centerButtonRow(1, 120);
         if (ImGui::Button("Ok", ImVec2(120, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
