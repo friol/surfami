@@ -32,6 +32,7 @@ ppu::ppu()
 void ppu::powerOn()
 {
 	setStandard(0);
+	timerIRQCountdown = 0;
 
 	memset(vram, 0, sizeof(vram));
 	memset(cgram, 0, sizeof(cgram));
@@ -193,7 +194,7 @@ void ppu::serialize(stateSerializer& s)
 	{
 		unsigned int hUnits = hClock / 6;
 		s.io(hUnits);
-		if (s.loading) hClock = hUnits * 6;
+		if (s.loading) { hClock = hUnits * 6; timerIRQCountdown = 0; }
 	}
 	s.io(hdmaStartedForThisLine);
 	s.io(opvctFlipFlop);
@@ -1688,13 +1689,11 @@ unsigned char ppu::clampSub(unsigned char a, unsigned char b,bool div2)
 	return (unsigned char)diff;
 }
 
-void ppu::doColorMath(int maincol, int subcol, unsigned char redm, unsigned char greenm, unsigned char bluem,
+void ppu::doColorMath(int maincol, bool canHalve, unsigned char redm, unsigned char greenm, unsigned char bluem,
 	unsigned char reds, unsigned char greens, unsigned char blues,
 	unsigned char& red, unsigned char& green, unsigned char& blue,
 	unsigned char objPalette)
 {
-	subcol = subcol;
-
 	/*
 	  2131h - CGADSUB - Color Math Control Register B (W)
 	  7    Color Math Add/Subtract        (0=Add; Main+Sub, 1=Subtract; Main-Sub)
@@ -1708,7 +1707,7 @@ void ppu::doColorMath(int maincol, int subcol, unsigned char redm, unsigned char
 	*/
 
 	bool colorMathAdd = ((cgaddsub & 0x80) == 0);
-	bool colorMathDiv2= ((cgaddsub & 0x40) == 0x40);
+	bool colorMathDiv2= ((cgaddsub & 0x40) == 0x40) && canHalve;
 
 	if (
 				(((cgaddsub & 0x20) == 0x20) && (maincol == -1)) ||
@@ -1825,6 +1824,7 @@ void ppu::mixLayers(int scanlinenum, int screenMode)
 		//2130h - CGWSEL - Color Math Control Register A(W)
 		//	7 - 6  Force Main Screen Black(3 = Always, 2 = MathWindow, 1 = NotMathWin, 0 = Never)
 
+		bool mainForcedBlack = false;
 		if (
 			(((cgwSel & 0xc0) != 0x0)) &&
 			(
@@ -1834,6 +1834,7 @@ void ppu::mixLayers(int scanlinenum, int screenMode)
 				)
 			)
 		{
+			mainForcedBlack = true;
 		}
 		else if (finalColMain == -1)
 		{
@@ -1883,8 +1884,12 @@ void ppu::mixLayers(int scanlinenum, int screenMode)
 				blues = objColorAppo[(x * 4) + 2];
 			}
 
+			// the result is not halved where the subscreen is selected but transparent (the fixed color is used instead: Puzzle
+			// Bobble's title has an empty subscreen), nor where the main screen is forced to black
+			const bool canHalve = !(subScreenEnabled && (finalColSub == -1)) && !mainForcedBlack;
+
 			unsigned char red, green, blue;
-			doColorMath(finalColMain,finalColSub, redm, greenm, bluem, reds, greens, blues, red, green, blue, objPaletteAppo[x]);
+			doColorMath(finalColMain, canHalve, redm, greenm, bluem, reds, greens, blues, red, green, blue, objPaletteAppo[x]);
 
 			*pfbuf = red; pfbuf++;
 			*pfbuf = green; pfbuf++;
@@ -2105,31 +2110,47 @@ void ppu::renderScanline(int scanlinenum)
 	}
 }
 
-void ppu::checkTimerIRQ(unsigned int hDotFrom, unsigned int hDotTo, mmu& theMMU, cpu5a22& theCPU)
+void ppu::checkTimerIRQ(unsigned int clockFrom, unsigned int clockTo, mmu& theMMU, cpu5a22& theCPU)
 {
 	/*
 		4200h bits 5-4 - H/V IRQ
 		0 = Disable, 1 = H only (every scanline at H=HTIME), 2 = V only (at V=VTIME, H=0), 3 = both (at V=VTIME, H=HTIME)
+		The IRQ unit sees the counters late: the flag ($4211) is set at master clock HTIME*4+14 of the line, or 10 if HTIME is 0
+		or V only, and the CPU takes the interrupt timerIRQToCPU clocks later (see also bsnes and Mesen).
+		Mortal Kombat II waits (WAI) for H=280 of line 215 and then sets a V IRQ on the same line 215, counting on being already
+		on line 216: if the first IRQ comes early, the second one fires at once, the game's frame routine runs twice and its
+		VRAM transfers end after the vblank, where they are lost
 	*/
 	const bool hEnabled = theMMU.isHIRQEnabled();
 	const bool vEnabled = theMMU.isVIRQEnabled();
 	if (!hEnabled && !vEnabled) return;
 	if (vEnabled && (scanline != theMMU.getVIRQScanline())) return;
 
-	const unsigned int hTarget = hEnabled ? theMMU.getHIRQPos() : 0;
-	if ((hTarget >= hDotFrom) && (hTarget < hDotTo))
+	const unsigned int hTime = hEnabled ? theMMU.getHIRQPos() : 0;
+	if (hTime > 339) return; // past the end of the line: never
+	const unsigned int target = (std::min)((hTime == 0) ? 10u : ((hTime * 4) + 14), lineMasterClocks() - 1);
+	if ((target >= clockFrom) && (target < clockTo))
 	{
-		theCPU.triggerIRQ();
 		theMMU.setIrqTriggered();
+		timerIRQCountdown = timerIRQToCPU;
+		advanceTimerIRQ((int)(clockTo - target), theMMU, theCPU);
 	}
+}
+
+// the timer IRQ reaches the CPU timerIRQToCPU clocks after its flag, if it has not been acknowledged in the meantime
+void ppu::advanceTimerIRQ(int masterClocks, mmu& theMMU, cpu5a22& theCPU)
+{
+	if (timerIRQCountdown <= 0) return;
+	timerIRQCountdown -= masterClocks;
+	if ((timerIRQCountdown <= 0) && theMMU.isIrqTriggered()) theCPU.triggerIRQ();
 }
 
 bool ppu::step(int masterClocks, mmu& theMMU, cpu5a22& theCPU)
 {
-	// H position in dots: 1 dot is 4 master clocks
-	const unsigned int hDotBefore = hClock / 4;
+	const unsigned int clockBefore = hClock;
 	hClock += masterClocks;
-	checkTimerIRQ(hDotBefore, hClock / 4, theMMU, theCPU);
+	advanceTimerIRQ(masterClocks, theMMU, theCPU);
+	checkTimerIRQ(clockBefore, hClock, theMMU, theCPU);
 
 	const unsigned int lineLength = lineMasterClocks();
 
@@ -2191,7 +2212,7 @@ bool ppu::step(int masterClocks, mmu& theMMU, cpu5a22& theCPU)
 		}
 
 		// timer IRQ for the part of the new scanline already elapsed
-		checkTimerIRQ(0, hClock / 4, theMMU, theCPU);
+		checkTimerIRQ(0, hClock, theMMU, theCPU);
 
 		return frameEnded;
 	}

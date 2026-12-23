@@ -650,6 +650,9 @@ int cpu5a22::stepOne()
 		}
 	}
 
+	// WAI: the CPU looks at the interrupts at every idle cycle
+	if (waitingForIrq) return 1;
+
 	unsigned char nextOpcode = pMMU->read8((regPB << 16) | regPC);
 	int cycles = 0;
 

@@ -102,7 +102,7 @@ private:
 	unsigned char clampAdd(unsigned char a, unsigned char b, bool div2);
 	unsigned char clampSub(unsigned char a, unsigned char b, bool div2);
 	void mixLayers(int scanlinenum,int screenMode);
-	void doColorMath(int maincol, int subcol, unsigned char redm, unsigned char greenm, unsigned char bluem,
+	void doColorMath(int maincol, bool canHalve, unsigned char redm, unsigned char greenm, unsigned char bluem,
 		unsigned char reds, unsigned char greens, unsigned char blues,
 		unsigned char& red, unsigned char& green, unsigned char& blue,
 		unsigned char objPalette);
@@ -150,7 +150,9 @@ private:
 	void applyWindows(int x, unsigned char& mainHidden, unsigned char& subHidden, bool& insideColorWindow);
 	void getLayerOrder(int screenMode, bool bg3Priority, const ppuLayerPriority*& order, int& len);
 	int selectTopLayer(int x, const ppuLayerPriority* order, int len, int designation, unsigned char hidden);
-	void checkTimerIRQ(unsigned int hDotFrom, unsigned int hDotTo, mmu& theMMU, cpu5a22& theCPU);
+	void checkTimerIRQ(unsigned int clockFrom, unsigned int clockTo, mmu& theMMU, cpu5a22& theCPU);
+	void advanceTimerIRQ(int masterClocks, mmu& theMMU, cpu5a22& theCPU);
+	int timerIRQCountdown = 0;	// clocks before the timer IRQ reaches the CPU, 0: none (not in the save states: a few clocks)
 
 	int windowxpos[2][2] = { {0,0},{0,0} };
 	unsigned char windowTMW=0;
@@ -163,8 +165,8 @@ private:
 
 public:
 
-	unsigned char openBus = 0;
-	unsigned char m_ppu2_open_bus = 0;
+	unsigned char openBus = 0;			// last value read from the PPU1 registers ($2134-6, $2138-A, $213E)
+	unsigned char m_ppu2_open_bus = 0;	// and from the PPU2 ones ($213B-D, $213F)
 	unsigned int hClock = 0;	// position in the current line, in master clocks (a dot is 4)
 
 	// a line is 1364 master clocks, except (as on the hardware) line 240 of the odd fields in NTSC without interlace
@@ -295,6 +297,20 @@ public:
 
 	bool step(int masterClocks,mmu& theMMU,cpu5a22& theCPU);
 	bool isVBlankActive() { return scanline >= vblankStartScanline; }
+
+	// from the timer IRQ flag to the CPU: 4 clocks to the IRQ line, which must be active before the last cycle of an instruction
+	static const int timerIRQToCPU = 10;
+	void startTimerIRQ(int clocks) { timerIRQCountdown = clocks; }
+
+	// the V counter as the timer IRQ unit sees it (timerIRQDelay clocks late), elapsed clocks after the current position
+	static const unsigned int timerIRQDelay = 6;
+	int getTimerIRQScanline(int elapsed)
+	{
+		const int pos = (int)hClock + elapsed - (int)timerIRQDelay;
+		if (pos < 0) return ((scanline == 0) ? (int)frameLines() : (int)scanline) - 1;
+		if (pos >= (int)lineMasterClocks()) return ((scanline + 1) >= frameLines()) ? 0 : ((int)scanline + 1);
+		return (int)scanline;
+	}
 	// the vblank starts within "masterClocks" from now (the PPU is advanced after every CPU instruction:
 	// the accesses of the current one can already be past the start)
 	bool vblankStartsWithin(int masterClocks)

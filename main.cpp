@@ -51,7 +51,7 @@
 
 #pragma comment(lib, "windowscodecs.lib")
 
-const  char* g_surfamiVersion = "1.5.2";
+const  char* g_surfamiVersion = "1.5.5";
 
 struct WGL_WindowData { HDC hDC; };
 
@@ -104,6 +104,11 @@ enum aspectMode { ASPECT_SQUARE, ASPECT_TV, ASPECT_4_3 };
 // header (auto) or forced. Applied when a ROM is loaded or reset
 enum regionMode { REGION_AUTO, REGION_NTSC, REGION_PAL };
 static int g_regionMode = REGION_AUTO;
+
+// Settings > Power-on RAM, saved in imgui.ini ([surFami][Video] section): random bytes (as on the hardware) or zeros, for
+// the ROMs that read RAM they never initialized. Applied when a ROM is loaded or reset
+static bool g_zeroRam = false;
+
 static int g_aspectMode = ASPECT_SQUARE;
 
 // File > Recent games: the last games loaded, most recent first, saved in imgui.ini ([surFami][RecentGames] section)
@@ -398,6 +403,7 @@ void registerWindowsSettingsHandler()
             int v = 0;
             if ((sscanf_s(line, "AspectRatio=%d", &v) == 1) && (v >= ASPECT_SQUARE) && (v <= ASPECT_4_3)) g_aspectMode = v;
             else if ((sscanf_s(line, "Region=%d", &v) == 1) && (v >= REGION_AUTO) && (v <= REGION_PAL)) g_regionMode = v;
+            else if (sscanf_s(line, "ZeroRam=%d", &v) == 1) g_zeroRam = (v != 0);
         }
         else if (entry == (void*)&g_recentGames)
         {
@@ -433,7 +439,7 @@ void registerWindowsSettingsHandler()
         }
         buf->append("\n");
 
-        buf->appendf("[%s][Video]\nAspectRatio=%d\nRegion=%d\n\n", h->TypeName, g_aspectMode, g_regionMode);
+        buf->appendf("[%s][Video]\nAspectRatio=%d\nRegion=%d\nZeroRam=%d\n\n", h->TypeName, g_aspectMode, g_regionMode, g_zeroRam ? 1 : 0);
 
         buf->appendf("[%s][RecentGames]\n", h->TypeName);
         for (auto& g : g_recentGames)
@@ -1495,8 +1501,57 @@ void renderTvNoise(unsigned char* framebuffer, int width, int height)
 
 void setStatusMsg(const std::string& msg);
 
+// puts an RGBA picture (top row first) in the Windows clipboard, as a 24 bit DIB
+bool copyImageToClipboard(const unsigned char* rgba, int width, int height)
+{
+    const size_t stride = (((size_t)width * 3) + 3) & ~(size_t)3;
+    HGLOBAL hMem = ::GlobalAlloc(GHND, sizeof(BITMAPINFOHEADER) + (stride * height));
+    if (!hMem) return false;
+    unsigned char* mem = (unsigned char*)::GlobalLock(hMem);
+    if (!mem) { ::GlobalFree(hMem); return false; }
+
+    BITMAPINFOHEADER header = {};
+    header.biSize = sizeof(header);
+    header.biWidth = width;
+    header.biHeight = height;   // positive: bottom row first
+    header.biPlanes = 1;
+    header.biBitCount = 24;
+    header.biCompression = BI_RGB;
+    header.biSizeImage = (DWORD)(stride * height);
+    memcpy(mem, &header, sizeof(header));
+
+    for (int y = 0;y < height;y++)
+    {
+        const unsigned char* src = rgba + ((size_t)(height - 1 - y) * width * 4);
+        unsigned char* dst = mem + sizeof(header) + (stride * y);
+        for (int x = 0;x < width;x++, src += 4, dst += 3)
+        {
+            dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0];
+        }
+    }
+    ::GlobalUnlock(hMem);
+
+    // another program can keep the clipboard open for a moment
+    bool opened = false;
+    for (int i = 0;(i < 5) && !opened;i++)
+    {
+        opened = ::OpenClipboard(g_hWnd) != 0;
+        if (!opened) ::Sleep(10);
+    }
+    bool ok = false;
+    if (opened)
+    {
+        ok = ::EmptyClipboard() && ::SetClipboardData(CF_DIB, hMem);
+        ::CloseClipboard();
+    }
+    if (!ok) ::GlobalFree(hMem);   // otherwise the memory belongs to the clipboard
+    return ok;
+}
+
 void saveScreenshot(ppu& thePPU)
 {
+    const bool copied = copyImageToClipboard(thePPU.getHiresFramebuffer(), thePPU.getPPUResolutionX() * 2, thePPU.getPPUResolutionY() * 2);
+
     bmp::Bitmap image(thePPU.getPPUResolutionX() * 2, thePPU.getPPUResolutionY() * 2);
     unsigned char* pfb = thePPU.getHiresFramebuffer();
 
@@ -1514,11 +1569,11 @@ void saveScreenshot(ppu& thePPU)
     const std::filesystem::path fileName = std::filesystem::absolute("screenshotHires.bmp");
     if (!std::ofstream(fileName, std::ios::binary | std::ios::app))
     {
-        setStatusMsg("Cannot save the image to " + fileName.u8string());
+        setStatusMsg("Cannot save the image to " + fileName.u8string() + (copied ? " (copied to the clipboard)" : ""));
         return;
     }
     image.save(fileName.string());
-    setStatusMsg("Image saved to " + fileName.u8string());
+    setStatusMsg("Image saved to " + fileName.u8string() + (copied ? " and copied to the clipboard" : " (cannot copy it to the clipboard)"));
 }
 
 // ROM file dialog: setup, opening at startup, loading the selected ROM
@@ -1616,6 +1671,7 @@ void handleRomLoading(cpu5a22& theCPU, mmu& ourMMU, ppu& thePPU, apu& theAPU, au
         thePPU.powerOn();
         theAPU.powerOn();
         theAPU.reset();
+        mmu::ramPowerOnZeros = g_zeroRam;
         ourMMU.powerOn();
         theCPU.powerOn();
         theAudioSys.flush();
@@ -2117,6 +2173,20 @@ void displayMainMenuBar(ppu& thePPU, debugger5a22& theDebugger5a22, debuggerSPC7
                         ImGui::MarkIniSettingsDirty();
                         // the machine can't change standard while it runs
                         if (!g_romBaseName.empty()) setStatusMsg("Region: applied at the next reset or ROM load");
+                    }
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("Power-on RAM"))
+            {
+                const char* names[] = { "Random (as on the hardware)", "Zeros" };
+                for (int m = 0;m < 2;m++)
+                {
+                    if (ImGui::MenuItem(names[m], nullptr, g_zeroRam == (m == 1)) && (g_zeroRam != (m == 1)))
+                    {
+                        g_zeroRam = (m == 1);
+                        ImGui::MarkIniSettingsDirty();
+                        if (!g_romBaseName.empty()) setStatusMsg("Power-on RAM: applied at the next reset or ROM load");
                     }
                 }
                 ImGui::EndMenu();

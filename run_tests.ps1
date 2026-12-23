@@ -117,6 +117,7 @@ while (($pending.Count -gt 0) -or ($running.Count -gt 0))
         $joypad = Get-TestSetting $t "input"
         if ([string]::IsNullOrEmpty($joypad)) { $joypad = "-" }
         $arguments = "`"$romPath`" $(Get-TestSetting $t 'frames') $checkpoints `"$joypad`" `"$out`""
+        if ($t.zeroRam) { $arguments += " zeroram" }   # power-on RAM: zeros instead of random bytes
 
         $p = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory $work -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $out "stdout.txt") -RedirectStandardError (Join-Path $out "stderr.txt")

@@ -200,6 +200,9 @@ public:
 	// games depend on it (e.g. Death Brade, Super Keiba 2). Seed 0: a different one at every power on; the tests
 	// set a fixed seed, so their results can be reproduced
 	static inline unsigned int ramPowerOnSeed = 0;
+	// zeros instead: some demos and cracks read RAM they never initialized (e.g. HBT&TRG.SMC, which starts DMAs from
+	// NMI if $0424 isn't zero)
+	static inline bool ramPowerOnZeros = false;
 	void fillPowerOnRandom(unsigned char* data, size_t length);
 	void saveSram();
 	void setCPU(cpu5a22& theCPU) { pCPU = &theCPU; }
@@ -264,10 +267,12 @@ public:
 	}
 
 	void setIrqTriggered() { irqTriggered = true; }
+	bool isIrqTriggered() const { return irqTriggered; }
 
 	// V-only timer IRQ condition (V=VTIME): when it becomes true by a write to NMITIMEN/VTIME
-	// on the VTIME scanline, past H=0, the IRQ fires immediately (the PPU only checks it at H=0)
-	bool isVOnlyIRQConditionTrue() { return vIrqEnabled && !hIrqEnabled && (pPPU->getCurrentScanline() == (int)vIrqTimer); }
+	// on the VTIME scanline, past H=0, the IRQ fires immediately (the PPU only checks it at H=0). The scanline is the one at
+	// the moment of the write, not at the start of the instruction
+	bool isVOnlyIRQConditionTrue() { return vIrqEnabled && !hIrqEnabled && (pPPU->getTimerIRQScanline(getElapsedInInstruction()) == (int)vIrqTimer); }
 	void checkVIRQEnabledMidScanline(bool wasActive);
 
 	void serialize(stateSerializer& s);

@@ -18,6 +18,8 @@ mmu::mmu(ppu& thePPU,apu& theAPU)
 
 void mmu::fillPowerOnRandom(unsigned char* data, size_t length)
 {
+	if (ramPowerOnZeros) { memset(data, 0, length); return; }
+
 	static std::mt19937 generator(ramPowerOnSeed ? ramPowerOnSeed : std::random_device{}());
 	static unsigned int generatorSeed = ramPowerOnSeed;
 	if (ramPowerOnSeed && (ramPowerOnSeed != generatorSeed))
@@ -348,10 +350,11 @@ bool mmu::sdd1Write(unsigned int address, unsigned char val)
 
 void mmu::checkVIRQEnabledMidScanline(bool wasActive)
 {
-	if (!wasActive && isVOnlyIRQConditionTrue() && pCPU)
+	if (!wasActive && isVOnlyIRQConditionTrue())
 	{
-		pCPU->triggerIRQ();
 		irqTriggered = true;
+		// counted from the start of the instruction, which the PPU has not run yet
+		pPPU->startTimerIRQ(getElapsedInInstruction() + 4 + ppu::timerIRQToCPU);
 	}
 }
 
@@ -708,7 +711,6 @@ void mmu::write8(unsigned int address, unsigned char val)
 		return;
 	}
 
-	pPPU->openBus = val;
 	cpuOpenBus = val;
 
 
@@ -1268,38 +1270,35 @@ unsigned char mmu::readBus(unsigned int address)
 		}
 		else if ((adr == 0x2134) || (adr == 0x2135) || (adr == 0x2136))
 		{
-			return pPPU->getMPY(adr);
+			return pPPU->openBus = pPPU->getMPY(adr);
 		}
 		else if (adr == 0x2138)
 		{
 			//	PPU - RDOAM - Read OAM Data (R)
 			//PPU_readOAM();
 			//glbTheLogger.logMsg("Error: reading from 2138");
-			return pPPU->readOAM();
+			return pPPU->openBus = pPPU->readOAM();
 		}
 		else if ((adr == 0x2139) || (adr == 0x213a))
 		{
-			return pPPU->vmDataRead(adr);
+			return pPPU->openBus = pPPU->vmDataRead(adr);
 		}
 		else if (adr == 0x213b)
 		{
 			//	PPU - CGDATA - Palette CGRAM Data Read (R)
-			unsigned char openbus = 0;
-			if(!(cgramAddress & 0x01)) openbus = pPPU->cgramRead(cgramAddress);
-			else
-			{
-				openbus &= 0x80;
-				openbus |= pPPU->cgramRead(cgramAddress) & 0x7f;
-			}
+			// low byte, then high byte (its bit 7 is PPU2 open bus)
+			const unsigned char cgVal = pPPU->cgramRead(cgramAddress);
+			if (!(cgramAddress & 0x01)) pPPU->m_ppu2_open_bus = cgVal;
+			else pPPU->m_ppu2_open_bus = (pPPU->m_ppu2_open_bus & 0x80) | (cgVal & 0x7f);
 
 			cgramAddress = (cgramAddress + 1) & (0x200 - 1);
-			return openbus;
+			return pPPU->m_ppu2_open_bus;
 		}
 		else if (adr == 0x2137)
 		{
 			// 2137h - SLHV - Latch H/V-Counter by Software (R)
 			if (wrio & 0x80) latchCounters();
-			return pPPU->openBus;
+			return cpuOpenBus;
 		}
 		else if (adr == 0x213c)
 		{
@@ -1594,7 +1593,12 @@ unsigned char mmu::readBus(unsigned int address)
 		}
 		else if (adr >= 0x2100 && adr < 0x2140)
 		{
-			return pPPU->openBus;
+			// write-only PPU registers: $21x4-6 and $21x8-A ($2104-$212A) return the last value read from PPU1, the others
+			// the CPU data bus. Super Kick Boxing (J) turns the layers on and off with LDA $212C / AND or ORA / STA $212C:
+			// it reads $21, the high byte of the address, that is BG1 only
+			const unsigned short int low = adr & 0x0f;
+			const bool ppu1Bus = (adr < 0x2130) && (((low >= 0x04) && (low <= 0x06)) || ((low >= 0x08) && (low <= 0x0a)));
+			return ppu1Bus ? pPPU->openBus : cpuOpenBus;
 		}
 		else if (isOpenBusAddress(adr))
 		{
@@ -1641,7 +1645,7 @@ mmu::~mmu()
 // writes the SRAM of the loaded ROM (if it has one) to its .srm file
 void mmu::saveSram()
 {
-	if (hasSRAM)
+	if (hasSRAM && !sramFileName.empty()) // empty: RAM without battery
 	{
 		std::fstream fout(sramFileName, std::fstream::out | std::fstream::binary);
 		fout.write(reinterpret_cast<const char*>(sram.data()), sram.size());

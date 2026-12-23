@@ -497,6 +497,19 @@ int romLoader::loadRom(std::string& romPath,mmu& theMMU,std::vector<std::string>
 		hasSram = true;
 	}
 
+	// cracks and trainers made for the floppy copiers append code to the ROM (larger than its header says) and keep their data
+	// in the copier RAM at 70:0000, which was there whatever the header says: The Smurfs by Elitendo reads there the level
+	// chosen in its menu. That RAM has no battery: it isn't saved (empty file name)
+	if (!hasSram && !isHirom && coprocessor.empty() && (headerInfo.sramSizeCode == 0) && ((headerInfo.mapMode & 0xef) == 0x20) &&
+		(headerInfo.romSizeCode <= 13) && (romContents.size() > ((size_t)1024 << headerInfo.romSizeCode)))
+	{
+		loadLog.push_back("The ROM is larger than its header says: copier RAM at 70:0000");
+		hasSram = true;
+		sramFileName.clear();
+		sramData.resize(0x8000);
+		theMMU.fillPowerOnRandom(sramData.data(), sramData.size());
+	}
+
 	if (hasSram)
 	{
 		theMMU.hasSram(sramFileName, (unsigned int)sramData.size());

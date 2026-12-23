@@ -6,10 +6,11 @@
     joypad script, and writes result.json with video/audio hashes and some health data at the given checkpoints,
     plus a BMP screenshot for each checkpoint. run_tests.ps1 compares the results with the recorded baseline.
 
-    usage: surfamiTest <rom> <frames> <checkpoints> <input> <outdir>
+    usage: surfamiTest <rom> <frames> <checkpoints> <input> <outdir> [zeroram]
         checkpoints: comma separated frame numbers, e.g. "250,700,1500"
         input:       comma separated frame:button:frames, e.g. "300:start:5,500:a:10" ("-" for none)
                      buttons: up down left right a b x y l r start select
+        zeroram:     WRAM and new SRAM are zeros at power on, instead of random bytes
 
     The current directory must contain roms/ipl.rom (SPC700 boot ROM); SRAM files are read/written in its sram folder,
     so the caller runs every test in a fresh directory: the results depend only on the ROM and the input.
@@ -196,7 +197,7 @@ int main(int argc, char** argv)
 {
 	if (argc < 6)
 	{
-		printf("usage: surfamiTest <rom> <frames> <checkpoints> <input> <outdir>\n");
+		printf("usage: surfamiTest <rom> <frames> <checkpoints> <input> <outdir> [zeroram]\n");
 		return 2;
 	}
 
@@ -222,6 +223,7 @@ int main(int argc, char** argv)
 
 	// the same power-on WRAM/SRAM contents at every run
 	mmu::ramPowerOnSeed = 0x5eed;
+	mmu::ramPowerOnZeros = (argc > 6) && (std::string(argv[6]) == "zeroram");
 
 	ppu thePPU;
 	apu theAPU;

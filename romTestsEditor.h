@@ -44,6 +44,7 @@ private:
 		std::string rom;
 		std::string note;
 		bool full = false;
+		bool zeroRam = false;            // power-on RAM: zeros instead of random bytes
 		bool hasFrames = false;
 		int frames = 1200;
 		bool hasCheckpoints = false;
@@ -262,6 +263,7 @@ private:
 					else if (k == "rom") t.rom = v.get<std::string>();
 					else if (k == "note") t.note = v.get<std::string>();
 					else if (k == "full") t.full = v.get<bool>();
+					else if (k == "zeroRam") t.zeroRam = v.get<bool>();
 					else if (k == "frames") { t.hasFrames = true; t.frames = v.get<int>(); }
 					else if (k == "checkpoints" && v.is_array())
 					{
@@ -309,6 +311,7 @@ private:
 			if (t.hasFrames) line += ", \"frames\": " + std::to_string(t.frames);
 			if (t.hasCheckpoints) line += ", \"checkpoints\": " + checkpointsJson(t.checkpoints);
 			if (t.hasInput) line += ", \"input\": " + jsonString(t.input);
+			if (t.zeroRam) line += ", \"zeroRam\": true";
 			if (t.full) line += ", \"full\": true";
 			for (auto it = t.extra.begin(); it != t.extra.end(); ++it) line += ", " + jsonString(it.key()) + ": " + it.value().dump();
 			line += " }";
@@ -734,6 +737,7 @@ private:
 		ImGui::SetNextItemWidth(-1);
 		if (inputText("Note", t.note)) dirty = true;
 		if (ImGui::Checkbox("Full test (only run with run_tests.ps1 -Full)", &t.full)) dirty = true;
+		if (ImGui::Checkbox("Power-on RAM filled with zeros (default: random bytes)", &t.zeroRam)) dirty = true;
 
 		ImGui::Separator();
 		ImGui::TextUnformatted("Overrides of the defaults");
