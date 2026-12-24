@@ -51,7 +51,7 @@
 
 #pragma comment(lib, "windowscodecs.lib")
 
-const  char* g_surfamiVersion = "1.5.5";
+const  char* g_surfamiVersion = "1.6.0xmas";
 
 struct WGL_WindowData { HDC hDC; };
 

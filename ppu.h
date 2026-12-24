@@ -191,13 +191,10 @@ public:
 	void writeRegister(int reg, unsigned char val);
 	void setINIDISP(unsigned char val) 
 	{ 
-		iniDisp = val; 
-		if ((screenDisabled & 0x80) && (!(val & 0x80)))
-		{
-			// TODO
-			//resetOAMAddress();
-			//OAMAddrSave = OAMAddr;
-		}
+		// a write during the first line of the vblank, with the screen already in forced blank, reloads the OAM address
+		// (the reload at the start of the vblank is skipped in forced blank)
+		if ((iniDisp & 0x80) && (scanline == vblankStartScanline)) OAMAddr = OAMAddrSave;
+		iniDisp = val;
 		screenDisabled = val & 0x80;
 	}
 	
@@ -246,8 +243,10 @@ public:
 
 	void writeOAMAddressLow(unsigned char val) 
 	{ 
-		OAMAddr = (OAMAddr & 0x0200) | (val << 1);
-		OAMAddrSave = OAMAddr;
+		// the bits not written come from the reload address, not from the current one, that the OAM accesses increment (Death Brade
+		// writes only 2102h before its 544 bytes DMA, that leaves the current address in the high table)
+		OAMAddrSave = (OAMAddrSave & 0x0200) | (val << 1);
+		OAMAddr = OAMAddrSave;
 	}
 	
 	void writeOAMAddressHigh(unsigned char val) 
@@ -261,8 +260,8 @@ public:
 			oamPriRot = false;
 		}
 
-		OAMAddr = ((val & 1) << 9) | (OAMAddr & 0x01fe);
-		OAMAddrSave = OAMAddr;
+		OAMAddrSave = ((val & 1) << 9) | (OAMAddrSave & 0x01fe);
+		OAMAddr = OAMAddrSave;
 	}
 
 	void writeOAM(unsigned char val);

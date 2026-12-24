@@ -2195,7 +2195,9 @@ bool ppu::step(int masterClocks, mmu& theMMU, cpu5a22& theCPU)
 			{
 				theCPU.triggerNMI();
 			}
-			OAMAddr = OAMAddrSave;
+			// the OAM address is reloaded at the start of the vblank, but not in forced blank: Jikkyou Power Pro Wrestling 96 turns the
+			// screen off at line 224 and the vblank starts between its two OAM DMAs (the second one continues from the address of the first)
+			if ((iniDisp & 0x80) == 0) OAMAddr = OAMAddrSave;
 		}
 
 		bool frameEnded = false;

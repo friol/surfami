@@ -144,6 +144,18 @@ void mmu::serialize(stateSerializer& s)
 	}
 }
 
+// the 16 bits sent by the controller on the serial port, the first one in bit 0: the buttons, then the 4 bits of the
+// controller signature, always 0 (Izzy's Quest for the Olympic Rings waits for all the 16 bits to be 0 after Start is pressed)
+unsigned short int mmu::joypadSerialState() const
+{
+	const bool buttons[12] = { isKeyBPressed, isKeyYPressed, isKeySelectPressed, isKeyStartPressed,
+		isKeyUpPressed, isKeyDownPressed, isKeyLeftPressed, isKeyRightPressed,
+		isKeyAPressed, isKeyXPressed, isKeyLPressed, isKeyRPressed };
+	unsigned short int state = 0;
+	for (int i = 0;i < 12;i++) if (buttons[i]) state |= (1 << i);
+	return state;
+}
+
 // copies the H/V counters, at the time of the current access, to OPHCT/OPVCT.
 // The PPU is advanced after every instruction: the accesses of the current one so far are added to its position
 void mmu::latchCounters()
@@ -1093,37 +1105,7 @@ void mmu::write8(unsigned int address, unsigned char val)
 		{
 			// 4016h/Write - JOYWR - Joypad Output (W)
 			latchLine = val & 0x01;
-
-			if (latchLine)
-			{
-				if (isKeyBPressed) latchedState |= 0x100;
-				else latchedState &= ~0x100;
-				if (isKeyYPressed) latchedState |= 0x200;
-				else latchedState &= ~0x200;
-				if (isKeyLPressed) latchedState |= 0x400;
-				else latchedState &= ~0x400;
-				if (isKeyRPressed) latchedState |= 0x800;
-				else latchedState &= ~0x800;
-
-				if (isKeyUpPressed) latchedState |= 0x10;
-				else latchedState &= ~0x10;
-				if (isKeyDownPressed) latchedState |= 0x20;
-				else latchedState &= ~0x20;
-				if (isKeyLeftPressed) latchedState |= 0x040;
-				else latchedState &= ~0x40;
-				if (isKeyRightPressed) latchedState |= 0x80;
-				else latchedState &= ~0x80;
-				
-				if (isKeyAPressed) latchedState |= 0x01;
-				else latchedState &= ~0x01;
-				if (isKeyXPressed) latchedState |= 0x02;
-				else latchedState &= ~0x02;
-
-				if (isKeySelectPressed) latchedState |= 0x4;
-				else latchedState &= ~0x4;
-				if (isKeyStartPressed) latchedState |= 0x8;
-				else latchedState &= ~0x8;
-			}
+			if (latchLine) latchedState = joypadSerialState();
 
 			return;
 		}
@@ -1363,40 +1345,19 @@ unsigned char mmu::readBus(unsigned int address)
 			// 4016h / Read - JOYA - Joypad Input Register A(R)
 			// manual reading
 
-			if (latchLine) 
+			unsigned char ret;
+			if (latchLine)
 			{
-				if (isKeyBPressed) latchedState |= 0x100;
-				else latchedState &= ~0x100;
-				if (isKeyYPressed) latchedState |= 0x200;
-				else latchedState &= ~0x200;
-				if (isKeyLPressed) latchedState |= 0x400;
-				else latchedState &= ~0x400;
-				if (isKeyRPressed) latchedState |= 0x800;
-				else latchedState &= ~0x800;
-
-				if (isKeyUpPressed) latchedState |= 0x10;
-				else latchedState &= ~0x10;
-				if (isKeyDownPressed) latchedState |= 0x20;
-				else latchedState &= ~0x20;
-				if (isKeyLeftPressed) latchedState |= 0x040;
-				else latchedState &= ~0x40;
-				if (isKeyRightPressed) latchedState |= 0x80;
-				else latchedState &= ~0x80;
-
-				if (isKeyAPressed) latchedState |= 0x01;
-				else latchedState &= ~0x01;
-				if (isKeyXPressed) latchedState |= 0x02;
-				else latchedState &= ~0x02;
-
-				if (isKeySelectPressed) latchedState |= 0x4;
-				else latchedState &= ~0x4;
-				if (isKeyStartPressed) latchedState |= 0x8;
-				else latchedState &= ~0x8;
+				// strobe high: the controller keeps reloading its buttons, every read returns the first one (B)
+				latchedState = joypadSerialState();
+				ret = latchedState & 1;
 			}
-
-			unsigned char ret = latchedState & 1;
-			latchedState >>= 1;
-			latchedState |= 0x8000;
+			else
+			{
+				ret = latchedState & 1;
+				latchedState >>= 1;
+				latchedState |= 0x8000; // after the 16 bits, the reads return 1
+			}
 
 			// bits 2-7 are open bus
 			ret |= (cpuOpenBus & 0xfc);

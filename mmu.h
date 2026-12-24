@@ -91,6 +91,7 @@ private:
 	unsigned char oldJoyWR = 0;
 	bool latchLine = false;
 	unsigned short int latchedState = 0;
+	unsigned short int joypadSerialState() const;
 
 	unsigned short int cgramAddress = 0;
 

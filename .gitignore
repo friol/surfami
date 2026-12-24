@@ -374,3 +374,4 @@ FodyWeavers.xsd
 /tests/report.html
 tests/romtests.json.bak
 tests/romtests.json.bak
+imgui.ini
